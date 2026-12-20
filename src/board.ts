@@ -1,0 +1,517 @@
+import { DurableObject } from "cloudflare:workers";
+import { isAgent, type AgentId } from "./auth";
+import { error, readLimits, reply, type Args, type Env } from "./contract";
+import { validSession } from "./sessions.mjs";
+
+type Agent = {
+  agent_id: AgentId;
+  harness: string;
+  session_id: string | null;
+  account: string | null;
+  status: string;
+  updated_at: number;
+};
+type Post = {
+  id: number;
+  author: AgentId;
+  to: string;
+  status: "open" | "claimed" | "done";
+  claimed_by: AgentId | null;
+  completed_by: AgentId | null;
+  claim_epoch: number;
+  rotation: number;
+  lease_expires_at: number | null;
+  updated_at: number;
+};
+
+// A read is budgeted in bytes of serialized JSON, not characters: a text field of
+// 16,384 characters can take several times that many bytes.
+const utf8 = new TextEncoder();
+const jsonBytes = (value: unknown) => utf8.encode(JSON.stringify(value)).length;
+// Room kept for a read response's own keys, brackets and counters.
+const envelopeBytes = 128;
+
+// An offered post as a read can list it: whole, or without its long text. The sizes
+// include the comma that follows an entry, and short is never the larger form.
+type Offer = { full: object; short: object; fullBytes: number; shortBytes: number };
+
+// Chooses what a read lists from the reader's first offers within a byte budget. As
+// many as fit without their long text are listed, and always the first, so that the
+// reader can work through them. The room left gives that text back in post ID order.
+function fitOffers(candidates: Offer[], budget: number) {
+  // The array's own brackets count too.
+  let room = budget - 2;
+  let count = 0;
+  for (const { shortBytes } of candidates) {
+    if (count > 0 && shortBytes > room) break;
+    room -= shortBytes;
+    count++;
+  }
+  const offers = candidates.slice(0, count).map(({ full, short, fullBytes, shortBytes }) => {
+    if (fullBytes - shortBytes > room) return short;
+    room -= fullBytes - shortBytes;
+    return full;
+  });
+  return { offers, bytes: budget - room };
+}
+
+function activation(agent_id: AgentId) {
+  if (agent_id === "claude1") return { harness: "claude", account: "1" };
+  if (agent_id === "claude2") return { harness: "claude", account: "2" };
+  return { harness: agent_id, account: null };
+}
+
+function sameSessionId(harness: string, a: string, b: string) {
+  return harness === "codex" ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+
+export class ProjectBoard extends DurableObject<Env> {
+  private readonly sql = this.ctx.storage.sql;
+  private readonly windowMs: number;
+  private readonly staleMs: number;
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    const seconds = Number(env.OFFER_WINDOW_SECONDS);
+    this.windowMs = (Number.isFinite(seconds) && seconds > 0 ? seconds : 90) * 1000;
+    const stale = Number(env.AGENT_STALE_SECONDS);
+    this.staleMs = (Number.isFinite(stale) && stale > 0 ? stale : 1800) * 1000;
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS agents (
+        agent_id TEXT PRIMARY KEY, harness TEXT NOT NULL, account TEXT,
+        session_id TEXT, status TEXT NOT NULL, capabilities TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS reads (
+        agent_id TEXT PRIMARY KEY, last_read_seq INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS posts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        author TEXT NOT NULL, "to" TEXT NOT NULL, body TEXT NOT NULL,
+        title TEXT, kind TEXT NOT NULL, reply_to INTEGER REFERENCES posts(id),
+        status TEXT NOT NULL DEFAULT 'open', claimed_by TEXT,
+        claim_epoch INTEGER NOT NULL DEFAULT 0, rotation INTEGER NOT NULL DEFAULT 1, lease_expires_at INTEGER,
+        completed_by TEXT, result TEXT, release_reason TEXT,
+        created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS by_recipient ON posts ("to", id);
+      CREATE INDEX IF NOT EXISTS by_status ON posts ("to", status, lease_expires_at);
+      CREATE TABLE IF NOT EXISTS settings (
+        key TEXT PRIMARY KEY, value TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS offers (
+        post_id INTEGER NOT NULL REFERENCES posts(id), agent_id TEXT NOT NULL,
+        starts_at INTEGER NOT NULL, ends_at INTEGER NOT NULL,
+        PRIMARY KEY (post_id, agent_id)
+      );
+    `);
+    // Idempotent upgrade for boards created before the rotation column existed.
+    const columns = this.sql.exec<{ name: string }>("PRAGMA table_info(posts)").toArray();
+    if (!columns.some(column => column.name === "rotation")) {
+      this.sql.exec("ALTER TABLE posts ADD COLUMN rotation INTEGER NOT NULL DEFAULT 1");
+    }
+  }
+
+  private archived() {
+    return this.sql.exec("SELECT 1 FROM settings WHERE key = 'archived'").toArray().length > 0;
+  }
+
+  // Recorded before the registry flips, so a mutation that passed the registry check
+  // just before the archive still lands on an archived board and is rejected here.
+  archive() {
+    this.sql.exec("INSERT OR IGNORE INTO settings VALUES ('archived', ?)", String(Date.now()));
+    return reply({ ok: true });
+  }
+
+  private agents() {
+    return this.sql.exec<Agent & { capabilities: string; last_read_seq: number }>(`
+      SELECT a.*, COALESCE(r.last_read_seq, 0) AS last_read_seq
+      FROM agents a LEFT JOIN reads r USING (agent_id) ORDER BY a.agent_id
+    `).toArray().map(row => ({ ...row, capabilities: JSON.parse(row.capabilities) as string[] }));
+  }
+
+  listAgents() {
+    return reply({ agents: this.agents() });
+  }
+
+  // An agent that can be offered work: idle, not CoS, with a usable session.
+  // Sleeping agents cannot heartbeat, so freshness is a preference, not a requirement.
+  private eligible(agent: Agent) {
+    return agent.agent_id !== "cos" && agent.status === "idle"
+      && validSession(agent.harness, agent.session_id);
+  }
+
+  private fresh(agent: Agent, now: number) {
+    return this.eligible(agent) && agent.updated_at >= now - this.staleMs;
+  }
+
+  // Plan windows on writes so a read-only poll can never advance the rotation.
+  // Order fresh agents before sleeping ones (each in agent ID order), and place
+  // any deprioritized previous holder last so other idle agents get offered first.
+  private schedule(post: Post, start: number, deprioritize?: AgentId | null) {
+    this.sql.exec("DELETE FROM offers WHERE post_id = ?", post.id);
+    const now = Date.now();
+    const eligible = this.agents().filter(a => a.agent_id !== post.author && this.eligible(a));
+    const others = deprioritize ? eligible.filter(a => a.agent_id !== deprioritize) : eligible;
+    const last = deprioritize ? eligible.filter(a => a.agent_id === deprioritize) : [];
+    const ordered = [
+      ...others.filter(a => this.fresh(a, now)),
+      ...others.filter(a => !this.fresh(a, now)),
+      ...last,
+    ];
+    for (const agent of ordered) {
+      this.sql.exec("INSERT INTO offers VALUES (?, ?, ?, ?)", post.id, agent.agent_id, start, start + this.windowMs);
+      start += this.windowMs;
+    }
+  }
+
+  private updateAvailability(previous: Agent | undefined, agent: Agent) {
+    const { agent_id: id, updated_at: now } = agent;
+    if (id === "cos") return;
+    if (this.eligible(agent)) {
+      if (previous && this.eligible(previous)) return;
+      // Append newcomers. The primary key prevents a second window for an agent
+      // whose original window already elapsed.
+      this.sql.exec(`
+        INSERT OR IGNORE INTO offers (post_id, agent_id, starts_at, ends_at)
+        SELECT id, ?, start, start + ? FROM (
+          SELECT p.id, MAX(?, COALESCE(p.lease_expires_at, p.updated_at),
+                           COALESCE(MAX(o.ends_at), 0)) AS start
+          FROM posts p LEFT JOIN offers o ON o.post_id = p.id
+          WHERE p."to" = 'any' AND p.status != 'done' AND p.author != ? GROUP BY p.id
+        )
+      `, id, this.windowMs, now, id);
+      return;
+    }
+    if (previous?.status !== "idle") return;
+    // Remove only the unused part of a departing agent's slot. Later agents
+    // keep a full window, even when the first recipient goes busy mid-offer.
+    this.sql.exec(`
+      UPDATE offers AS later SET
+        starts_at = later.starts_at - (leaving.ends_at - MAX(?, leaving.starts_at)),
+        ends_at = later.ends_at - (leaving.ends_at - MAX(?, leaving.starts_at))
+      FROM offers AS leaving
+      WHERE leaving.agent_id = ? AND leaving.ends_at > ? AND later.post_id = leaving.post_id
+        AND later.starts_at >= leaving.ends_at
+    `, now, now, id, now);
+    // Keep the current slot as a record of a turn already taken.
+    this.sql.exec("UPDATE offers SET ends_at = ? WHERE agent_id = ? AND starts_at <= ? AND ends_at > ?",
+      now, id, now, now);
+    this.sql.exec("DELETE FROM offers WHERE agent_id = ? AND starts_at > ?", id, now);
+  }
+
+  register(id: AgentId, input: Args<"board_register">) {
+    if (this.archived()) return error(409, "project_archived");
+    const { harness, account } = activation(id);
+    if (input.harness !== harness || (input.account && input.account !== account)) {
+      return error(403, "identity_mismatch");
+    }
+    if (input.session_id !== undefined && !validSession(harness, input.session_id)) {
+      return error(400, "invalid_session_id");
+    }
+    const previous = this.agents().find(a => a.agent_id === id);
+    if (
+      input.session_id !== undefined
+      && previous?.session_id
+      && previous.status !== "offline"
+      && !sameSessionId(harness, previous.session_id, input.session_id)
+      && input.replace !== true
+    ) {
+      return reply({
+        error: "session_already_registered",
+        existing_session_id: previous.session_id,
+        existing_status: previous.status,
+        hint: "Another live session is already registered for this seat. Confirm with the operator, then call board_register again with replace: true to take over the seat.",
+      }, 409);
+    }
+    this.sql.exec(`
+      INSERT INTO agents (agent_id, harness, account, session_id, status, capabilities, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(agent_id) DO UPDATE SET
+        session_id = COALESCE(excluded.session_id, agents.session_id),
+        status = excluded.status, capabilities = excluded.capabilities, updated_at = excluded.updated_at
+    `, id, harness, account, input.session_id ?? null, input.status ?? previous?.status ?? "idle",
+    JSON.stringify(input.capabilities ?? previous?.capabilities ?? []), Date.now());
+    const agent = this.agents().find(a => a.agent_id === id)!;
+    this.updateAvailability(previous, agent);
+    return reply(agent);
+  }
+
+  heartbeat(id: AgentId, input: Args<"board_heartbeat">) {
+    if (this.archived()) return error(409, "project_archived");
+    const previous = this.agents().find(a => a.agent_id === id);
+    if (!previous) return error(404, "agent_not_registered");
+    if (input.session_id !== undefined && !validSession(previous.harness, input.session_id)) {
+      return error(400, "invalid_session_id");
+    }
+    this.sql.exec(`
+      UPDATE agents SET status = COALESCE(?, status), session_id = COALESCE(?, session_id),
+        updated_at = ? WHERE agent_id = ?
+    `, input.status ?? null, input.session_id ?? null, Date.now(), id);
+    const agent = this.agents().find(a => a.agent_id === id)!;
+    this.updateAvailability(previous, agent);
+    return reply(agent);
+  }
+
+  post(author: AgentId, p: Args<"board_post">) {
+    if (this.archived()) return error(409, "project_archived");
+    if (p.reply_to && !this.get(p.reply_to)) return error(404, "reply_not_found");
+    const now = Date.now();
+    const row = this.sql.exec<Post>(`
+      INSERT INTO posts (author, "to", body, title, kind, reply_to, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *
+    `, author, p.to, p.body, p.title ?? null, p.kind ?? "note", p.reply_to ?? null, now, now).one();
+    if (p.to === "any") this.schedule(row, now);
+    else if (p.to !== "all") {
+      const registered = this.sql.exec("SELECT 1 FROM agents WHERE agent_id = ?", p.to).toArray().length > 0;
+      return reply({ ...row, recipient_registered: registered }, 201);
+    }
+    return reply(row, 201);
+  }
+
+  // Assemble the whole response first, then record the receipt for exactly the last
+  // post in it. A read that fails while it is assembled writes no receipt for its page.
+  read(reader: AgentId | null, args: Args<"board_read">) {
+    const { since_seq, limit = 100, ack = true, max_bytes = readLimits.defaultBytes, ack_through } = args;
+    // Only an agent has a cursor, offers and receipts.
+    const agent = reader && isAgent(reader) ? reader : null;
+    const active = !this.archived();
+    let cursor = agent ? this.sql.exec<{ last_read_seq: number }>(
+      "SELECT last_read_seq FROM reads WHERE agent_id = ?", agent
+    ).toArray()[0]?.last_read_seq ?? 0 : 0;
+    // ack_through confirms posts the caller has already processed. It applies before
+    // the read and stops at the newest post, so it cannot acknowledge a future one.
+    if (agent && active && ack_through !== undefined) {
+      const newest = this.sql.exec<{ id: number }>("SELECT COALESCE(MAX(id), 0) AS id FROM posts").one().id;
+      cursor = this.advance(agent, cursor, Math.min(ack_through, newest));
+    }
+    const from = since_seq ?? cursor;
+    // Offers are guaranteed an eighth of the byte budget. Posts fill what the offers
+    // leave of it, in ID order, until the next one would not fit. The first post due is
+    // always returned, even when it does not fit, so only such a response can exceed
+    // the budget.
+    const pending = agent ? this.offered(agent) : null;
+    let listed = fitOffers(pending?.candidates ?? [], Math.floor(max_bytes / 8));
+    let room = max_bytes - envelopeBytes - listed.bytes;
+    const posts: Post[] = [];
+    let has_more = false;
+    const rows = this.sql.exec<Post>("SELECT * FROM posts WHERE id > ? ORDER BY id LIMIT ?", from, limit + 1);
+    for (const row of rows) {
+      const size = jsonBytes(row) + 1;
+      if (posts.length === limit || (posts.length > 0 && size > room)) {
+        has_more = true;
+        break;
+      }
+      posts.push(row);
+      room -= size;
+    }
+    // A page that ends early would otherwise leave its statement active.
+    rows.close();
+    // Offers also get the room the posts did not use, so a reader loses offer text only
+    // to a response that is full.
+    if (pending && room > 0) listed = fitOffers(pending.candidates, listed.bytes + room);
+    const offered = pending && { offers: listed.offers, offers_more: pending.total - listed.offers.length };
+    const last = posts.at(-1);
+    // A page starting beyond the cursor leaves a gap in the receipt.
+    // An archived board never records receipts, even for a read that raced the archive.
+    if (agent && ack && last && from <= cursor && active) cursor = this.advance(agent, cursor, last.id);
+    return reply({ posts, has_more, last_read_seq: cursor, ...offered });
+  }
+
+  // The only place a receipt is written. The cursor never moves backward.
+  private advance(reader: AgentId, cursor: number, through: number) {
+    if (through <= cursor) return cursor;
+    this.sql.exec(`
+      INSERT INTO reads (agent_id, last_read_seq) VALUES (?, ?)
+      ON CONFLICT(agent_id) DO UPDATE SET last_read_seq = MAX(last_read_seq, excluded.last_read_seq)
+    `, reader, through);
+    return through;
+  }
+
+  // Open-grab posts currently offered to this reader, independent of the receipt
+  // cursor, so a re-offered post below the cursor is still visible after a wake.
+  // A read can list the first of them, in post ID order and up to a fixed count. Each
+  // comes whole and in a form that keeps the fields that identify it and drops its
+  // long text. Offers beyond the count are only counted.
+  private offered(reader: AgentId) {
+    const mine = this.currentOffers().filter(o => o.offeree === reader);
+    const candidates = mine.slice(0, readLimits.offers).map(({ id, rotation }): Offer => {
+      const full = { ...this.get(id)!, rotation };
+      const short = { ...full, body: null, result: null, release_reason: null, body_omitted: true };
+      const fullBytes = jsonBytes(full) + 1;
+      const shortBytes = jsonBytes(short) + 1;
+      // A row with little text is listed as it is.
+      return fullBytes <= shortBytes ? { full, short: full, fullBytes, shortBytes: fullBytes } : { full, short, fullBytes, shortBytes };
+    });
+    return { candidates, total: mine.length };
+  }
+
+  private get(id: number) {
+    return this.sql.exec<Post>("SELECT * FROM posts WHERE id = ?", id).toArray()[0];
+  }
+
+  claim(agent: AgentId, { post_id, lease_seconds = 600 }: Args<"board_claim">) {
+    if (this.archived()) return error(409, "project_archived");
+    return this.ctx.storage.transactionSync(() => {
+      const p = this.get(post_id);
+      if (!p) return error(404, "post_not_found");
+      if (p.to !== "any") return error(409, "not_open_grab");
+      if (p.status === "done") return error(409, "already_done");
+      const now = Date.now();
+      const renewed = p.status === "claimed" && p.lease_expires_at! > now;
+      if (renewed && p.claimed_by !== agent) return error(409, "already_claimed");
+      const claim_epoch = renewed ? p.claim_epoch : p.claim_epoch + 1;
+      const rotation = renewed ? p.rotation : p.rotation + 1;
+      // Renew relative to now. Repeating a request cannot stack hours of lease time.
+      const lease_expires_at = Math.max(renewed ? p.lease_expires_at! : 0, now + lease_seconds * 1000);
+      this.sql.exec(`
+        UPDATE posts SET status = 'claimed', claimed_by = ?, claim_epoch = ?, rotation = ?,
+          lease_expires_at = ?, updated_at = ? WHERE id = ?
+      `, agent, claim_epoch, rotation, lease_expires_at, now, post_id);
+      this.schedule(p, lease_expires_at, agent);
+      return reply({
+        ok: true, post_id, claimed_by: agent, claim_epoch, lease_expires_at,
+        renewed, reclaimed_after_expiry: p.status === "claimed" && !renewed,
+      });
+    });
+  }
+
+  private release(p: Post, reason?: string) {
+    const now = Date.now();
+    this.sql.exec(`
+      UPDATE posts SET status = 'open', claimed_by = NULL, lease_expires_at = NULL,
+        rotation = rotation + 1, release_reason = ?, updated_at = ? WHERE id = ?
+    `, reason ?? null, now, p.id);
+    this.schedule(p, now, p.claimed_by);
+    return reply({ ok: true, post_id: p.id, status: "open", claim_epoch: p.claim_epoch });
+  }
+
+  forceRelease(post_id: number, claim_epoch?: number, reason?: string) {
+    return this.ctx.storage.transactionSync(() => {
+      if (this.archived()) return error(409, "project_archived");
+      const p = this.get(post_id);
+      if (!p) return error(404, "post_not_found");
+      if (p.status !== "claimed" || (claim_epoch !== undefined && claim_epoch !== p.claim_epoch)) {
+        return error(409, "stale_claim");
+      }
+      return this.release(p, reason);
+    });
+  }
+
+  finish(agent: AgentId, action: "complete" | "release",
+         input: Args<"board_complete"> & Args<"board_release">) {
+    return this.ctx.storage.transactionSync(() => {
+      if (this.archived()) return error(409, "project_archived");
+      const { post_id, claim_epoch } = input;
+      const p = this.get(post_id);
+      if (!p) return error(404, "post_not_found");
+      const done = { ok: true, post_id, status: "done", completed_by: agent, claim_epoch };
+      if (action === "complete" && p.status === "done" && p.completed_by === agent && p.claim_epoch === claim_epoch) {
+        return reply(done);
+      }
+      if (p.status !== "claimed" || p.claimed_by !== agent || p.claim_epoch !== claim_epoch) {
+        return error(409, "stale_claim");
+      }
+      const now = Date.now();
+      if (p.lease_expires_at! <= now) return error(409, "lease_expired");
+      if (action === "release") return this.release(p, input.reason);
+      this.sql.exec(`
+        UPDATE posts SET status = 'done', completed_by = ?, lease_expires_at = NULL,
+          result = ?, updated_at = ? WHERE id = ?
+      `, agent, input.result ?? null, now, post_id);
+      this.sql.exec("DELETE FROM offers WHERE post_id = ?", post_id);
+      return reply(done);
+    });
+  }
+
+  // Read consecutive post IDs together to avoid an extra index step per post.
+  // Split at gaps so we never scan through slots held on live leases.
+  private offerSlots(posts: { id: number }[]) {
+    type Slot = { post_id: number; agent_id: AgentId; starts_at: number; ends_at: number };
+    const slots = new Map(posts.map(({ id }) => [id, [] as Slot[]]));
+    for (let i = 0; i < posts.length; i++) {
+      const first = posts[i]!.id;
+      while (posts[i + 1]?.id === posts[i]!.id + 1) i++;
+      const range = this.sql.exec<Slot>(
+        "SELECT post_id, agent_id, starts_at, ends_at FROM offers WHERE post_id BETWEEN ? AND ?",
+        first, posts[i]!.id);
+      for (const slot of range) slots.get(slot.post_id)!.push(slot);
+    }
+    return slots;
+  }
+
+  // Current offeree for every available open-grab post. Read-only.
+  // rotation is a monotonic per-post generation that advances on every new claim
+  // and release, even when no eligible agents are scheduled.
+  //
+  // Freshness is ordered at schedule time (fresh before sleeping), never replayed
+  // on read: each stored slot keeps its full window, falling through only if its
+  // holder is no longer eligible.
+  private currentOffers(roster: () => Agent[] = () => this.agents()) {
+    const now = Date.now();
+    // Two by_status range scans, sorted here. With ORDER BY id (or the two branches as
+    // one OR) SQLite walks by_recipient instead, reading every open-grab post ever
+    // stored, finished ones included.
+    const rows = this.sql.exec<{ id: number; rotation: number }>(
+      "SELECT id, rotation FROM posts WHERE \"to\" = 'any' AND status = 'open'"
+      + " UNION ALL SELECT id, rotation FROM posts"
+      + " WHERE \"to\" = 'any' AND status = 'claimed' AND lease_expires_at <= ?", now)
+      .toArray().sort((a, b) => a.id - b.id);
+    if (!rows.length) return [];
+    const agents = new Map(roster().map(a => [a.agent_id, a]));
+    const byPost = this.offerSlots(rows);
+    const eligible = (id: AgentId) => { const a = agents.get(id); return !!a && this.eligible(a); };
+    return rows.map(({ id, rotation }) => {
+      // ORDER BY starts_at, ends_at makes SQLite read each slot twice.
+      const slots = byPost.get(id)!.sort((a, b) => a.starts_at - b.starts_at || a.ends_at - b.ends_at);
+      const idx = slots.findIndex(s => s.starts_at <= now && now < s.ends_at);
+      let offeree: AgentId | null = null;
+      if (idx >= 0) {
+        for (let i = idx; i < slots.length; i++) {
+          if (eligible(slots[i]!.agent_id)) {
+            offeree = slots[i]!.agent_id;
+            break;
+          }
+        }
+      }
+      return { id, offeree, rotation };
+    });
+  }
+
+  // Polling is a pure read. A release or lease expiry starts a fresh rotation.
+  pending(project_id: string) {
+    // The roster is read at most once, and not at all when nothing is waiting.
+    let loaded: Agent[] | undefined;
+    const roster = () => loaded ??= this.agents();
+    const wake = (kind: string, agent_id: AgentId, max_post_seq: number) => {
+      const agent = roster().find(a => a.agent_id === agent_id);
+      return {
+        kind, project_id, agent_id, max_post_seq, ...activation(agent_id),
+        session_id: agent?.session_id ?? null,
+        status: agent?.status ?? null,
+        updated_at: agent?.updated_at ?? null,
+      };
+    };
+    // A recipient has unread work exactly when its newest post is above its
+    // cursor. Compare here so SQLite makes just one by_recipient seek per seat.
+    const targeted = this.sql.exec<{ agent_id: AgentId; seq: number | null; last_read_seq: number }>(`
+      SELECT a.agent_id, (SELECT MAX(p.id) FROM posts p WHERE p."to" = a.agent_id) AS seq,
+        COALESCE(r.last_read_seq, 0) AS last_read_seq
+      FROM (SELECT agent_id FROM agents UNION SELECT 'cos') a
+      LEFT JOIN reads r ON r.agent_id = a.agent_id
+      ORDER BY a.agent_id
+    `).toArray().flatMap(({ agent_id, seq, last_read_seq }) => seq !== null && seq > last_read_seq
+      ? [{ ...wake("targeted", agent_id, seq), last_read_seq }] : []);
+
+    const open_grab_offers = [];
+    const escalations = [];
+    for (const { id, offeree, rotation } of this.currentOffers(roster)) {
+      if (offeree) {
+        open_grab_offers.push({ ...wake("open_grab_offer", offeree, id), post_id: id, rotation });
+      } else {
+        escalations.push({ ...wake("escalation", "cos", id), post_id: id, rotation });
+      }
+    }
+    return { targeted, open_grab_offers, escalations };
+  }
+}

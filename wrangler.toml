@@ -1,0 +1,79 @@
+name = "agent-board"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+# Rate limits are not inherited. Use a distinct namespace for each zone.
+# The namespace ids in this file are examples: choose ids unique to each account.
+ratelimits = [
+  { name = "AUTH_FAILURES", namespace_id = "1000", simple = { limit = 10, period = 60 } },
+]
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["ProjectRegistry", "ProjectBoard"]
+
+# Wrangler requires the bindings to be repeated for each environment.
+[durable_objects]
+bindings = [
+  { name = "REGISTRY", class_name = "ProjectRegistry" },
+  { name = "BOARD", class_name = "ProjectBoard" },
+]
+
+[env.zone-a]
+name = "agent-board-zone-a"
+ratelimits = [
+  { name = "AUTH_FAILURES", namespace_id = "1001", simple = { limit = 10, period = 60 } },
+]
+
+[env.zone-a.vars]
+TRUST_ZONE = "zone-a"
+
+[env.zone-a.durable_objects]
+bindings = [
+  { name = "REGISTRY", class_name = "ProjectRegistry" },
+  { name = "BOARD", class_name = "ProjectBoard" },
+]
+
+[env.zone-b]
+name = "agent-board-zone-b"
+ratelimits = [
+  { name = "AUTH_FAILURES", namespace_id = "1002", simple = { limit = 10, period = 60 } },
+]
+
+[env.zone-b.vars]
+TRUST_ZONE = "zone-b"
+
+[env.zone-b.durable_objects]
+bindings = [
+  { name = "REGISTRY", class_name = "ProjectRegistry" },
+  { name = "BOARD", class_name = "ProjectBoard" },
+]
+
+[env.zone-c]
+name = "agent-board-zone-c"
+ratelimits = [
+  { name = "AUTH_FAILURES", namespace_id = "1003", simple = { limit = 10, period = 60 } },
+]
+
+[env.zone-c.vars]
+TRUST_ZONE = "zone-c"
+
+[env.zone-c.durable_objects]
+bindings = [
+  { name = "REGISTRY", class_name = "ProjectRegistry" },
+  { name = "BOARD", class_name = "ProjectBoard" },
+]
+
+[env.zone-d]
+name = "agent-board-zone-d"
+ratelimits = [
+  { name = "AUTH_FAILURES", namespace_id = "1004", simple = { limit = 10, period = 60 } },
+]
+
+[env.zone-d.vars]
+TRUST_ZONE = "zone-d"
+
+[env.zone-d.durable_objects]
+bindings = [
+  { name = "REGISTRY", class_name = "ProjectRegistry" },
+  { name = "BOARD", class_name = "ProjectBoard" },
+]

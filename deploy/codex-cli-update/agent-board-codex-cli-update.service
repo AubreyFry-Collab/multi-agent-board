@@ -1,0 +1,19 @@
+[Unit]
+Description=Test and promote a Codex CLI release
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+# Required: the zone service user that runs the scratch tests, for example
+# Environment=CODEX_SCRATCH_USER=agent-board-zone-a
+ExecStart=/usr/local/lib/agent-board/codex-cli-update.sh
+StateDirectory=agent-board/codex-cli-update
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+# Includes download, side-by-side install, bounded scratch tests and possible rollback.
+TimeoutStartSec=1800
+TimeoutStopSec=300
+KillMode=control-group

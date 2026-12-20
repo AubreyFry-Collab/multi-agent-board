@@ -1,0 +1,11 @@
+[Unit]
+Description=Weekly tested Codex CLI update (enable after scratch sign-in)
+
+[Timer]
+OnCalendar=Sun *-*-* 03:00:00 UTC
+RandomizedDelaySec=20min
+Persistent=true
+Unit=agent-board-codex-cli-update.service
+
+[Install]
+WantedBy=timers.target

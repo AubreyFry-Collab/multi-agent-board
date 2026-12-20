@@ -1,0 +1,15 @@
+node_modules/
+.wrangler/
+.dev.vars*
+.env
+.env.*
+*.env
+*.log
+*.pid
+*.lock
+*.tmp
+*.tsbuildinfo
+.state/
+coverage/
+dist/
+.DS_Store

@@ -1,0 +1,241 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { test } from "node:test";
+import {
+  buildRequest, formatSafeError, loadConfig, parseArgs, parseEnvText, runCli, validateBoardUrl,
+} from "../scripts/cos-board.mjs";
+
+test("parseEnvText handles comments, export prefixes, and quoted values", () => {
+  const vars = parseEnvText(`
+    # comment
+    export BOARD_URL="https://board.example.invalid"
+    TOKEN_COS='secret-token-123'
+    ALLOW_INSECURE_LOCALHOST=1
+  `);
+  assert.deepEqual(vars, {
+    BOARD_URL: "https://board.example.invalid",
+    TOKEN_COS: "secret-token-123",
+    ALLOW_INSECURE_LOCALHOST: "1",
+  });
+});
+
+test("validateBoardUrl enforces https unless ALLOW_INSECURE_LOCALHOST=1 on localhost", () => {
+  assert.equal(validateBoardUrl("https://board.example.invalid/"), "https://board.example.invalid");
+  assert.throws(() => validateBoardUrl("http://board.example.invalid"), /invalid_board_url/);
+  assert.throws(() => validateBoardUrl("http://127.0.0.1:8787"), /invalid_board_url/);
+  assert.equal(validateBoardUrl("http://127.0.0.1:8787", true), "http://127.0.0.1:8787");
+  assert.equal(validateBoardUrl("http://localhost:8787", true), "http://localhost:8787");
+  assert.throws(() => validateBoardUrl("https://user:pass@board.example.invalid"), /invalid_board_url/);
+  assert.throws(() => validateBoardUrl("https://board.example.invalid/extra"), /invalid_board_url/);
+});
+
+test("loadConfig loads zone env file, rejects path traversal, and validates token", () => {
+  const token = randomUUID();
+  const files = {
+    "/tmp/cfg/zone-b.env": `BOARD_URL=https://board.example.invalid\nTOKEN_COS=${token}\n`,
+  };
+  const readFile = path => {
+    if (!Object.hasOwn(files, path)) throw new Error("ENOENT");
+    return files[path];
+  };
+  assert.deepEqual(
+    loadConfig({ zone: "zone-b", env: {}, readFile, configDir: "/tmp/cfg" }),
+    { origin: "https://board.example.invalid", token },
+  );
+  assert.throws(
+    () => loadConfig({ zone: "../escape", env: {}, readFile, configDir: "/tmp/cfg" }),
+    /invalid_zone/,
+  );
+  assert.throws(
+    () => loadConfig({ env: { BOARD_URL: "https://board.example.invalid", TOKEN_COS: "bad token" } }),
+    /invalid_cos_token/,
+  );
+});
+
+test("loadConfig derives the default zone directory from XDG_CONFIG_HOME, else HOME", () => {
+  const token = randomUUID();
+  const files = {
+    "/xdg/agent-board/zone-b.env": `BOARD_URL=https://board.example.invalid\nTOKEN_COS=${token}\n`,
+    "/home/someone/.config/agent-board/zone-b.env": `BOARD_URL=https://board.example.invalid\nTOKEN_COS=${token}\n`,
+  };
+  const read = [];
+  const readFile = path => {
+    read.push(path);
+    if (!Object.hasOwn(files, path)) throw new Error("ENOENT");
+    return files[path];
+  };
+  const expected = { origin: "https://board.example.invalid", token };
+  assert.deepEqual(loadConfig({ zone: "zone-b", env: { HOME: "/home/someone" }, readFile }), expected);
+  assert.deepEqual(loadConfig({ zone: "zone-b", env: { HOME: "/nowhere", XDG_CONFIG_HOME: "/xdg" }, readFile }), expected);
+  assert.deepEqual(read, ["/home/someone/.config/agent-board/zone-b.env", "/xdg/agent-board/zone-b.env"]);
+  assert.throws(() => loadConfig({ zone: "zone-b", env: {}, readFile }), /config_dir_unknown/);
+});
+
+test("parseArgs and buildRequest support all six CoS REST subcommands", () => {
+  const origin = "https://board.example.invalid";
+  const token = randomUUID();
+  const ctx = {
+    origin, token,
+    readFile: path => path === "/tmp/msg.txt" ? "Body from file" : (() => { throw new Error("ENOENT"); })(),
+  };
+
+  // projects
+  const rProjects = buildRequest(parseArgs(["--zone", "zone-b", "projects"]), ctx);
+  assert.equal(rProjects.method, "GET");
+  assert.equal(rProjects.url, `${origin}/api/projects`);
+  assert.equal(rProjects.headers.authorization, `Bearer ${token}`);
+
+  // agents
+  const rAgents = buildRequest(parseArgs(["agents", "casework"]), ctx);
+  assert.equal(rAgents.method, "GET");
+  assert.equal(rAgents.url, `${origin}/api/projects/casework/agents`);
+
+  // read
+  const rRead = buildRequest(parseArgs(["read", "casework", "--since-seq", "42", "--limit", "10", "--no-ack"]), ctx);
+  assert.equal(rRead.method, "GET");
+  assert.equal(rRead.url, `${origin}/api/projects/casework/posts?since_seq=42&limit=10&ack=false`);
+
+  // post with --body-file and optional fields
+  const rPost = buildRequest(parseArgs([
+    "post", "casework", "--to", "claude1", "--body-file", "/tmp/msg.txt",
+    "--title", "Update", "--kind", "status", "--reply-to", "11",
+  ]), ctx);
+  assert.equal(rPost.method, "POST");
+  assert.equal(rPost.url, `${origin}/api/projects/casework/posts`);
+  assert.deepEqual(JSON.parse(rPost.body), {
+    to: "claude1", body: "Body from file", title: "Update", kind: "status", reply_to: 11,
+  });
+
+  // register
+  const rReg = buildRequest(parseArgs(["register", "casework", "--status", "busy", "--replace"]), ctx);
+  assert.equal(rReg.method, "POST");
+  assert.equal(rReg.url, `${origin}/api/projects/casework/agents`);
+  assert.deepEqual(JSON.parse(rReg.body), { harness: "cos", status: "busy", replace: true });
+
+  // heartbeat
+  const rHb = buildRequest(parseArgs(["heartbeat", "casework", "--status", "idle"]), ctx);
+  assert.equal(rHb.method, "POST");
+  assert.equal(rHb.url, `${origin}/api/projects/casework/agents/heartbeat`);
+  assert.deepEqual(JSON.parse(rHb.body), { status: "idle" });
+
+  // validation errors
+  assert.throws(() => parseArgs(["post", "casework", "--to", "nobody", "--body", "hi"]), /invalid_to/);
+  assert.throws(() => parseArgs(["post", "casework", "--to", "claude1", "--body", "a", "--body-file", "b"]), /conflicting_body_flags/);
+  assert.throws(() => parseArgs(["heartbeat", "casework"]), /invalid_status/);
+  assert.throws(() => parseArgs(["read", "casework", "--limit", "101"]), /invalid_limit/);
+});
+
+test("read sends max_bytes only when supplied and requires a positive integer", () => {
+  const ctx = { origin: "https://board.example.invalid", token: randomUUID() };
+  const read = ["read", "casework"];
+  const posts = `${ctx.origin}/api/projects/casework/posts`;
+  assert.equal(buildRequest(parseArgs(read), ctx).url, posts);
+  const parsed = parseArgs([...read, "--max-bytes", "262144", "--no-ack"]);
+  assert.equal(parsed.max_bytes, 262144);
+  assert.equal(buildRequest(parsed, ctx).url, `${posts}?max_bytes=262144&ack=false`);
+  assert.throws(() => parseArgs([...read, "--max-bytes"]), /missing_value:--max-bytes/);
+  for (const value of ["0", "-1", "4096.5", "lots"]) {
+    assert.throws(() => parseArgs([...read, "--max-bytes", value]), /invalid_max_bytes/);
+  }
+  assert.deepEqual(JSON.parse(formatSafeError(new Error("invalid_max_bytes"))), { error: "invalid_max_bytes" });
+});
+
+test("formatSafeError and runCli never leak tokens or raw exception strings", async () => {
+  const secretToken = "tok_" + randomUUID();
+  const out = [];
+  const err = [];
+  // Fetch throws an error containing the secret token and URL.
+  const code = await runCli(["projects"], {
+    env: { BOARD_URL: "https://board.example.invalid", TOKEN_COS: secretToken },
+    fetchImpl: async () => { throw new Error(`ECONNREFUSED Bearer ${secretToken}`); },
+    stdout: s => out.push(s),
+    stderr: s => err.push(s),
+  });
+  assert.equal(code, 1);
+  assert.equal(out.length, 0);
+  assert.equal(err.length, 1);
+  assert.deepEqual(JSON.parse(err[0]), { error: "request_failed" });
+  assert.ok(!err[0].includes(secretToken));
+
+  // Unknown raw error message is collapsed to unexpected_error.
+  const safe = formatSafeError(new Error(`leaked ${secretToken}`));
+  assert.deepEqual(JSON.parse(safe), { error: "unexpected_error" });
+  assert.ok(!safe.includes(secretToken));
+});
+
+test("runCli sanitizes non-2xx HTTP error responses so raw bodies never leak tokens", async () => {
+  const secretToken = "tok_" + randomUUID();
+  const err1 = [];
+  const code1 = await runCli(["projects"], {
+    env: { BOARD_URL: "https://board.example.invalid", TOKEN_COS: secretToken },
+    fetchImpl: async () => new Response(JSON.stringify({
+      error: "session_already_registered",
+      hint: `Bearer ${secretToken}`,
+    }), { status: 409, headers: { "content-type": "application/json" } }),
+    stdout: () => {},
+    stderr: s => err1.push(s),
+  });
+  assert.equal(code1, 1);
+  assert.deepEqual(JSON.parse(err1[0]), {
+    error: "http_error",
+    status: 409,
+    api_error: "session_already_registered",
+  });
+  assert.ok(!err1[0].includes(secretToken));
+
+  const err2 = [];
+  const code2 = await runCli(["projects"], {
+    env: { BOARD_URL: "https://board.example.invalid", TOKEN_COS: secretToken },
+    fetchImpl: async () => new Response(JSON.stringify({
+      error: `Bearer ${secretToken}`,
+    }), { status: 500, headers: { "content-type": "application/json" } }),
+    stdout: () => {},
+    stderr: s => err2.push(s),
+  });
+  assert.equal(code2, 1);
+  assert.deepEqual(JSON.parse(err2[0]), { error: "http_error", status: 500 });
+  assert.ok(!err2[0].includes(secretToken));
+});
+
+test("CoS retries a limiter-rejected post once after Retry-After with the same input and a fresh timeout", async () => {
+  const calls = [], out = [];
+  const code = await runCli(["post", "sample", "--to", "codex", "--body", "one post"], {
+    env: { BOARD_URL: "https://board.example.invalid", TOKEN_COS: randomUUID() },
+    async fetchImpl(url, options) {
+      calls.push({ url, ...options });
+      return calls.length === 1
+        ? Response.json({ error: "rate_limited" }, { status: 429, headers: { "Retry-After": "12" } })
+        : Response.json({ id: 9 }, { status: 201 });
+    },
+    wait: ms => calls.push(ms), stdout: s => out.push(JSON.parse(s)), stderr: assert.fail,
+  });
+  assert.equal(code, 0);
+  assert.deepEqual(out, [{ id: 9 }]);
+  assert.equal(calls.length, 3);
+  const [{ signal: first, ...post }, delay, { signal: second, ...retry }] = calls;
+  assert.equal(delay, 12_000);
+  assert.equal(post.method, "POST");
+  assert.equal(post.redirect, "error");
+  assert.deepEqual(retry, post);
+  assert.notEqual(first, second);
+});
+
+test("CoS bounds its wait, retries only once and never replays an ambiguous mutation or receipt", async () => {
+  for (const [args, response, expected] of [
+    [["projects"], () => new Response("wait", { status: 429, headers: { "Retry-After": "9999" } }), ["GET", 300_000, "GET"]],
+    [["read", "sample"], () => Response.json({ error: "unknown" }, { status: 429 }), ["GET"]],
+    [["register", "sample"], () => Response.json({ error: "unknown" }, { status: 429 }), ["POST"]],
+    [["heartbeat", "sample", "--status", "idle"], () => Response.json({ error: "rate_limited" }, { status: 503 }), ["POST"]],
+    [["post", "sample", "--to", "cos", "--body", "hi"], () => { throw new Error("timeout"); }, ["POST"]],
+  ]) {
+    const calls = [], errors = [];
+    const code = await runCli(args, {
+      env: { BOARD_URL: "https://board.example.invalid", TOKEN_COS: randomUUID() },
+      async fetchImpl(_, options) { calls.push(options.method); return response(); },
+      wait: ms => calls.push(ms), stdout: assert.fail, stderr: s => errors.push(JSON.parse(s)),
+    });
+    assert.equal(code, 1);
+    assert.equal(errors.length, 1);
+    assert.deepEqual(calls, expected);
+  }
+});
