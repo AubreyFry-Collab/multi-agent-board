@@ -472,6 +472,11 @@ export function createPoller({
         if (retry === undefined || !current() || state[key(target)] !== previous) return;
         if (!retry) {
           previous.nextAt = now() + MINUTE;
+          // A seat that stays busy (or whose session never matches) withholds the retry
+          // indefinitely. Schedule one undeliverable alert so CoS learns about it.
+          if (!previous.alerted && previous.alertAt === undefined) {
+            previous.alertAt = now() + CODEX_BUSY_STALE_MS;
+          }
           save();
           log("retry_withheld", agent, attempt, { project_id });
           return;
