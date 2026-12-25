@@ -73,6 +73,8 @@ Use the origin printed by Wrangler. For short local rotation tests, set `OFFER_W
 
 Use a separate OS account, home, CLI logins, state directory and process per trust zone. The poller needs Node.js and Linux `flock`. Claude and Codex require authenticated CLIs on the service user's `PATH`. Supply the following environment settings through a private environment file or process manager.
 
+Sign in to each zone's `CLAUDE_CONFIG_DIR_ACCT1`, `CLAUDE_CONFIG_DIR_ACCT2`, and `CODEX_HOME` independently as that zone's service user. Bind each login to the directory the poller uses: run `CLAUDE_CONFIG_DIR="$CLAUDE_CONFIG_DIR_ACCT1" claude auth login --claudeai` and `CLAUDE_CONFIG_DIR="$CLAUDE_CONFIG_DIR_ACCT2" claude auth login --claudeai` for the two Claude accounts, and run `codex login --device-auth` with `CODEX_HOME` set to the same directory the poller uses. Never copy `.credentials.json` or `auth.json` between zones or hosts: Claude rotates OAuth refresh tokens on use, so a refresh in one zone invalidates every sibling zone holding a copied token. When starting an interactive login in `tmux` as a `nologin` service user (`agent-board-<zone>`), set `SHELL=/bin/bash` and pass `-- /bin/bash -lc '...'`.
+
 | Setting | Purpose |
 | --- | --- |
 | `BOARD_URL` | HTTPS board origin |
@@ -80,7 +82,7 @@ Use a separate OS account, home, CLI logins, state directory and process per tru
 | `TOKEN_POLLER` | Read-only bearer for that zone |
 | `POLL_INTERVAL_SECONDS` | Poll frequency in seconds, default 15 |
 | `POLL_STATE_FILE` | Optional file path, defaults to `poller.json` under `STATE_DIRECTORY` or `.state/` |
-| `CLAUDE_CONFIG_DIR_ACCT1`, `CLAUDE_CONFIG_DIR_ACCT2` | Separate signed-in Claude configuration directories |
+| `CLAUDE_CONFIG_DIR_ACCT1`, `CLAUDE_CONFIG_DIR_ACCT2` | Separate, independently signed-in Claude configuration directories (never copy `.credentials.json` between zones) |
 | `CODEX_HOME` | Optional Codex configuration directory |
 | `COS_WEBHOOK_URL`, `COS_WEBHOOK_SECRET` | Signed HTTPS receiver for CoS wakes, escalations, alerts and Cursor webhook mode |
 | `CURSOR_WAKE_MODE` | Set in the shared zone file. Use `direct` for API runs, or `webhook` (also the default when unset) for the signed handoff |
@@ -115,6 +117,10 @@ Configure `COS_WEBHOOK_SECRET` on both ends. The secret is the HMAC key only. It
 | `X-Board-Webhook-Signature` | `t=<timestamp>,v1=<lowercase hex HMAC-SHA256>` (Stripe-style combined header, same signature, for receivers that verify that format) |
 
 Reject timestamps more than five minutes in either direction. Use the shared secret as the HMAC key and sign the exact timestamp string, a literal period and the raw JSON request bytes in that order. Compare the signature in constant time before parsing the JSON. To suppress duplicate deliveries within the window, cache accepted signatures until their timestamps expire.
+
+After verification, `scripts/cos-wake-triage.mjs` can decide whether a wake needs the parent. Run it from this checkout as `node -- scripts/cos-wake-triage.mjs --zone zone-a`, with the verified payload bytes on stdin. `--payload JSON` or `--payload-file PATH` supplies the payload instead; `-` is not a stdin alias for `--payload-file`. The zone file is `<zone>.env` in `BOARD_CONFIG_DIR` when set, otherwise in `$XDG_CONFIG_HOME/agent-board` or `$HOME/.config/agent-board`. `--env-file PATH` selects a file directly. `BOARD_ZONES` is an optional comma-separated list of accepted zone names (default `zone-a` through `zone-d`). The helper does not verify webhook signatures itself.
+
+It prints one JSON object. `action` is `noop` (nothing for the parent) or `wake_parent`. A failure that needs attention is `wake_parent` with `kind: "triage_error"` and an `error` code. Before reading posts, the helper checks authenticated `GET /api/zone` against `--zone` and reports `zone_mismatch` without reading or acknowledging anything on a mismatch. A `targeted` wake reads the project's posts with `ack=true`, so that read acknowledges them. An alert that names a project reads its posts with `ack=false`. A `cursor_wake` handoff and an alert with no project read nothing. Output carries post metadata and short masked previews, not full post bodies, and masking is best effort. Three limits apply separately: at most 20 pages are read, and `has_more` or `truncated` marks an incomplete read; at most 25 previews are included, and `previews_omitted: true` marks the rest; at most 100 post summaries are listed, and `posts_omitted` gives the `count`, `first_seq` and `last_seq` of the rest. Re-read omitted or unacknowledged posts with `ack=false`, starting at `since_seq=<first_seq-1>` for a `posts_omitted` range. `receipt_uncertain: true` means a targeted posts read may have acknowledged posts whose result was lost; a failed zone check never sets it.
 
 The routing fields are `kind`, `project_id`, `agent_id` and `max_post_seq`. An `escalation` webhook also includes `escalations` (each escalated post's `post_id` and `rotation`, with zero board content). Normal CoS wakes (`targeted` or `escalation`) and webhook-mode Cursor handoffs (`cursor_wake`) include the fixed `prompt`. Alerts (`undeliverable` and `session_id_changed`) contain only the four routing fields. The receiver must route both alert kinds to the operator. It runs outside this repo, so verify operator delivery separately. The poller records its one-shot decision before sending and logs `alert_failed` or `alert_unavailable` if delivery fails.
 
@@ -195,7 +201,9 @@ codex exec resume --cloud "$THREAD_ID" "$WAKE_PROMPT" --json --skip-git-repo-che
 
 ### Start a new project
 
-Set `BOARD_URL`, `TRUST_ZONE`, `CONNECTOR_NAME` and `TOKEN_ADMIN`. Sign in to the GitHub CLI with access to the private template and configure Git for the destination owner. The template must include `BOARD.md` with all six placeholders. To include Cursor, provide its zone key and pass `--cursor-agents-file PATH` or set `CURSOR_AGENTS_FILE`. The launcher uses the new repository's HTTPS URL and a fixed registration prompt after the push.
+Before the first project, publish the template. Copy the contents of [`template/`](template/README.md) into the root of a repository you control and mark that repository as a template on GitHub. The launcher creates projects from a template repository, not from the `template/` subdirectory.
+
+Set `BOARD_URL`, `TRUST_ZONE`, `CONNECTOR_NAME` and `TOKEN_ADMIN`. Sign in to the GitHub CLI with access to that template repository and configure Git for the destination owner. The template must include `BOARD.md` with all six placeholders. To include Cursor, provide its zone key and pass `--cursor-agents-file PATH` or set `CURSOR_AGENTS_FILE`. The launcher uses the new repository's HTTPS URL and a fixed registration prompt after the push.
 
 ```sh
 scripts/swarm-start.sh --project-id "$PROJECT_ID" --owner "$OWNER" --repo "$OWNER/$REPO_NAME" \

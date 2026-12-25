@@ -316,7 +316,7 @@ const SAFE_ERROR_CODES = new Set([
   "invalid_project_id", "invalid_since_seq", "invalid_limit", "invalid_max_bytes", "unknown_flag", "invalid_to",
   "conflicting_body_flags", "missing_body", "invalid_kind", "invalid_reply_to",
   "invalid_status", "unknown_command", "body_file_unreadable", "empty_body",
-  "request_failed", "invalid_response", "http_error",
+  "request_failed", "invalid_response", "http_error", "zone_mismatch",
 ]);
 
 export function formatSafeError(error) {

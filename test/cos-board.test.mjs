@@ -86,49 +86,49 @@ test("parseArgs and buildRequest support all six CoS REST subcommands", () => {
   assert.equal(rProjects.headers.authorization, `Bearer ${token}`);
 
   // agents
-  const rAgents = buildRequest(parseArgs(["agents", "casework"]), ctx);
+  const rAgents = buildRequest(parseArgs(["agents", "sample"]), ctx);
   assert.equal(rAgents.method, "GET");
-  assert.equal(rAgents.url, `${origin}/api/projects/casework/agents`);
+  assert.equal(rAgents.url, `${origin}/api/projects/sample/agents`);
 
   // read
-  const rRead = buildRequest(parseArgs(["read", "casework", "--since-seq", "42", "--limit", "10", "--no-ack"]), ctx);
+  const rRead = buildRequest(parseArgs(["read", "sample", "--since-seq", "42", "--limit", "10", "--no-ack"]), ctx);
   assert.equal(rRead.method, "GET");
-  assert.equal(rRead.url, `${origin}/api/projects/casework/posts?since_seq=42&limit=10&ack=false`);
+  assert.equal(rRead.url, `${origin}/api/projects/sample/posts?since_seq=42&limit=10&ack=false`);
 
   // post with --body-file and optional fields
   const rPost = buildRequest(parseArgs([
-    "post", "casework", "--to", "claude1", "--body-file", "/tmp/msg.txt",
+    "post", "sample", "--to", "claude1", "--body-file", "/tmp/msg.txt",
     "--title", "Update", "--kind", "status", "--reply-to", "11",
   ]), ctx);
   assert.equal(rPost.method, "POST");
-  assert.equal(rPost.url, `${origin}/api/projects/casework/posts`);
+  assert.equal(rPost.url, `${origin}/api/projects/sample/posts`);
   assert.deepEqual(JSON.parse(rPost.body), {
     to: "claude1", body: "Body from file", title: "Update", kind: "status", reply_to: 11,
   });
 
   // register
-  const rReg = buildRequest(parseArgs(["register", "casework", "--status", "busy", "--replace"]), ctx);
+  const rReg = buildRequest(parseArgs(["register", "sample", "--status", "busy", "--replace"]), ctx);
   assert.equal(rReg.method, "POST");
-  assert.equal(rReg.url, `${origin}/api/projects/casework/agents`);
+  assert.equal(rReg.url, `${origin}/api/projects/sample/agents`);
   assert.deepEqual(JSON.parse(rReg.body), { harness: "cos", status: "busy", replace: true });
 
   // heartbeat
-  const rHb = buildRequest(parseArgs(["heartbeat", "casework", "--status", "idle"]), ctx);
+  const rHb = buildRequest(parseArgs(["heartbeat", "sample", "--status", "idle"]), ctx);
   assert.equal(rHb.method, "POST");
-  assert.equal(rHb.url, `${origin}/api/projects/casework/agents/heartbeat`);
+  assert.equal(rHb.url, `${origin}/api/projects/sample/agents/heartbeat`);
   assert.deepEqual(JSON.parse(rHb.body), { status: "idle" });
 
   // validation errors
-  assert.throws(() => parseArgs(["post", "casework", "--to", "nobody", "--body", "hi"]), /invalid_to/);
-  assert.throws(() => parseArgs(["post", "casework", "--to", "claude1", "--body", "a", "--body-file", "b"]), /conflicting_body_flags/);
-  assert.throws(() => parseArgs(["heartbeat", "casework"]), /invalid_status/);
-  assert.throws(() => parseArgs(["read", "casework", "--limit", "101"]), /invalid_limit/);
+  assert.throws(() => parseArgs(["post", "sample", "--to", "nobody", "--body", "hi"]), /invalid_to/);
+  assert.throws(() => parseArgs(["post", "sample", "--to", "claude1", "--body", "a", "--body-file", "b"]), /conflicting_body_flags/);
+  assert.throws(() => parseArgs(["heartbeat", "sample"]), /invalid_status/);
+  assert.throws(() => parseArgs(["read", "sample", "--limit", "101"]), /invalid_limit/);
 });
 
 test("read sends max_bytes only when supplied and requires a positive integer", () => {
   const ctx = { origin: "https://board.example.invalid", token: randomUUID() };
-  const read = ["read", "casework"];
-  const posts = `${ctx.origin}/api/projects/casework/posts`;
+  const read = ["read", "sample"];
+  const posts = `${ctx.origin}/api/projects/sample/posts`;
   assert.equal(buildRequest(parseArgs(read), ctx).url, posts);
   const parsed = parseArgs([...read, "--max-bytes", "262144", "--no-ack"]);
   assert.equal(parsed.max_bytes, 262144);

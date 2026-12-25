@@ -1,0 +1,45 @@
+# Project brain
+
+Replace the prompts as the project takes shape. Keep durable context here and
+use the [board](BOARD.md) for handoffs and short-lived updates.
+
+## Goal
+
+- **Outcome** — Who benefits and what changes for them?
+- **Done when** — What observable result proves success?
+
+## Architecture & Key Decisions
+
+Describe the main components, how data moves between them, and trust boundaries.
+
+| Date | Decision | Rationale | Revisit when |
+| --- | --- | --- | --- |
+| | | | |
+
+## Current Status
+
+- **As of** — Date of the last verified update
+- **Working** — What has been built and verified
+- **Next milestone** — What remains and what blocks it
+
+## Active Workstreams
+
+| Workstream | Owner | Next step | Dependencies |
+| --- | --- | --- | --- |
+| | | | |
+
+## Open Questions
+
+- [ ] What needs a decision, who owns it, and when is it needed?
+
+## Key Links
+
+Use repository-relative links and issue or pull request numbers for the plan,
+design notes, and runbooks.
+
+## Conventions
+
+- **Development** — Setup, build, test, and lint commands
+- **Short list** — One command for the tests that check something over the whole
+  project. When CI goes red on a test outside it, add that test to it.
+- **Review** — Branch naming, required checks, and merge process
