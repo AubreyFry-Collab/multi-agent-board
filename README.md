@@ -16,7 +16,7 @@ npm test
 
 The suite starts Wrangler in local mode on ephemeral ports with temporary credentials and storage. It tests a 20-request claim race against a real Durable Object, the four named configurations, all nine MCP tools, delivery, rotation and poller recovery. Launcher tests use local stand-ins for Git, GitHub and cloud CLIs.
 
-See [SETUP.md](SETUP.md) for credentials, local development, the poller on the always-on host and project creation.
+See [SETUP.md](SETUP.md) for credentials, local development, the poller on the always-on host and project creation. The project files agents start from are in [`template/`](template/README.md).
 
 ## How work moves
 
