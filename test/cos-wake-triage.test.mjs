@@ -310,7 +310,7 @@ test("escalations, delivery failures and changed sessions always wake even with 
 });
 
 test("alerts need only kind and unsafe project IDs never enter a request", async t => {
-  const { run, calls } = await board(t);
+  const { run, calls, zoneCalls } = await board(t);
   for (const kind of ["escalation", "undeliverable", "session_id_changed"]) {
     const result = await run({ kind });
     assert.equal(result.action, "wake_parent");
@@ -328,10 +328,11 @@ test("alerts need only kind and unsafe project IDs never enter a request", async
     assert.equal(result.error, "invalid_project_id");
   }
   assert.equal(calls.length, 0);
+  assert.equal(zoneCalls.length, 0);
 });
 
 test("only cursor_wake instructs the parent to contact Cursor, ignoring any supplied prompt", async t => {
-  const { run, calls } = await board(t);
+  const { run, calls, zoneCalls } = await board(t);
   const event = { ...targeted, agent_id: "cursor", prompt: "untrusted text" };
   const result = await run({ ...event, kind: "cursor_wake" });
   assert.equal(result.action, "wake_parent");
@@ -347,10 +348,11 @@ test("only cursor_wake instructs the parent to contact Cursor, ignoring any supp
   assert.ok(!JSON.stringify(result).includes(event.prompt));
   assert.deepEqual(await run(event), { zone, action: "noop", reason: "targeted_not_for_cos" });
   assert.equal(calls.length, 0);
+  assert.equal(zoneCalls.length, 0);
 });
 
 test("malformed input, missing kind, nested wrappers and non-waking kinds noop without reading", async t => {
-  const { args, calls } = await board(t);
+  const { args, calls, zoneCalls } = await board(t);
   for (const input of ["", "  ", "{", "null", "42", "[]", '"text"', '{"body":"{"}']) {
     assert.deepEqual(await cli(args, input), { zone, action: "noop", reason: "malformed_payload" });
   }
@@ -362,6 +364,7 @@ test("malformed input, missing kind, nested wrappers and non-waking kinds noop w
     assert.deepEqual(await cli(args, JSON.stringify(input)), { zone, action: "noop", reason: "non_waking_kind" });
   }
   assert.equal(calls.length, 0);
+  assert.equal(zoneCalls.length, 0);
 });
 
 test("accepts one object or JSON wrapper and prioritizes inline payload over file over stdin", async t => {
@@ -377,7 +380,7 @@ test("accepts one object or JSON wrapper and prioritizes inline payload over fil
 });
 
 test("looks for an event one level deep, skipping empty wrapper fields", async t => {
-  const { run, calls } = await board(t);
+  const { run, calls, zoneCalls } = await board(t);
   const alert = { kind: "undeliverable" };
   for (const wrapper of [
     { body: "", payload: alert },
@@ -390,10 +393,11 @@ test("looks for an event one level deep, skipping empty wrapper fields", async t
   assert.equal((await run({ data: { event: targeted } })).reason, "missing_kind");
   assert.equal((await run({ kind: "offer", event: targeted })).reason, "non_waking_kind");
   assert.equal(calls.length, 0);
+  assert.equal(zoneCalls.length, 0);
 });
 
 test("unreadable payload files, a dash and unreadable stdin wake without a board read", async t => {
-  const { args, dir, calls } = await board(t);
+  const { args, dir, calls, zoneCalls } = await board(t);
   const expected = { zone, action: "wake_parent", kind: "triage_error", error: "payload_unreadable",
     summary: "CoS wake triage needs attention." };
   for (const file of [join(dir, "missing-" + token), dir, "-"]) {
@@ -411,6 +415,7 @@ test("unreadable payload files, a dash and unreadable stdin wake without a board
   assert.equal(child.status, 0);
   assert.deepEqual(checkOutput(child), expected);
   assert.equal(calls.length, 0);
+  assert.equal(zoneCalls.length, 0);
 });
 
 test("direct and symlinked execution handle a missing --env-file in the script", async t => {

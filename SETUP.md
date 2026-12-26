@@ -34,7 +34,7 @@ npx wrangler deploy --env zone-a        # repeat with zone-b, zone-c, zone-d as 
 
 Always pass `--env`. A Worker deployed without a named environment has no `TRUST_ZONE` and answers protected requests with 503 `zone_misconfigured`. The shipped `wrangler.toml` already gives each zone a distinct example `AUTH_FAILURES` `namespace_id`; change them if another Worker in the same account already uses one.
 
-Generate one long random token per role (at least 32 characters, for example `openssl rand -hex 32`), keep them outside the repository, and store each as a Worker secret. Wrangler prompts for the value:
+**First deployment only** — on a live zone, skip the secret loop (`wrangler deploy` keeps existing secrets) and go straight to the verification below. Rerunning the secret loop below replaces every token and locks out connectors, the poller and CoS until each has its new token. For a brand-new zone, generate one long random token per role (at least 32 characters, for example `openssl rand -hex 32`), keep them outside the repository, and store each as a Worker secret. Wrangler prompts for the value:
 
 ```bash
 for name in TOKEN_ADMIN TOKEN_POLLER TOKEN_COS TOKEN_CLAUDE1 TOKEN_CLAUDE2 TOKEN_CODEX TOKEN_CURSOR; do
