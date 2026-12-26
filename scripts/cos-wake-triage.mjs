@@ -64,28 +64,502 @@ const numberedWord = /^(?:[A-Z]?[a-z]{1,24}(?:[A-Z][a-z]{1,24}){0,5}|[A-Z]{1,8})
 const nameNumber = /^(?:\d{1,8}|[a-z]\d{1,2}[a-z]|\d{1,3}[a-z]{1,3})$/i;
 
 // Match the whole key (e.g. TOKEN_ADMIN or my-api-key-prod), but keep it in the output.
-const secretKey = /(?<![\w-])(?:(?:api|private|access|secret)[ \t]+keys?|(?=[\w-]*(?:token|secret|password|passwd|pwd|passphrase|(?:api|private|access)[_-]?key|credentials?|authorization))[\w-]+)/;
-const separator = /[*`]*(?:[ \t]+\([^()\r\n]*\))?\s*(?::=|={1,3}>?|->|:)(?:__(?=\s))?[\s*]*/;
+const secretKey = /(?:(?<![\w-])|(?<=\\[nrt]))(?:(?:api|private|access|secret)[ \t]+keys?|(?=[\w-]*(?:token|secret|password|passwd|pwd|passphrase|(?:api|private|access)[_-]?key|credentials?|authorization|x-bearer))[\w-]+)/;
+const jsonWs = /(?:\s|\\[nrt])*/.source;
+const separator = new RegExp(/[*`]*(?:[ \t]+\([^()\r\n]*\))?/.source + jsonWs + /(?::=|={1,3}>?|->|:)(?:__(?=\s))?(?:[\s*]|\\[nrt])*/.source);
 const scheme = /((?:basic|bearer|token|apikey)\s+)?/;
-const quotedValue = /\\"(?:\\.|[^"\\])*?\\"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`[^`]*`/;
+// Deterministic double-encoded quoted value branch (disjoint backslash prefixes prevent ReDoS).
+const quotedValue = /\\"(?:\\\\\\\\|\\\\\\\"|\\\\(?!\\\\|\\\")|\\[^\\"]|[^"\\])*?\\"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`[^`]*`/;
+
+const qualifiedPrefix = /(?:[\w-]{1,64}[.\/:]){0,4}/.source;
+const dottedSuffix = /(?:\.[\w-]{1,64}){0,4}/.source;
+const quotedKeyEnd = dottedSuffix + /\\?["']/.source;
+const optionalKeyEnd = dottedSuffix + /(?:\\?["'])?/.source;
+const keyWrapper = /[*\x60'"\\]*/.source;
+const secretFlagName = /--(?:[a-z0-9]+-){0,3}(?:password|passwd|passphrase|token|secret|bearer|(?:api|access|secret)-key)/;
+const nestedAssignment = "(?!(?<=\n[ \t*]{0,64})" + keyWrapper + qualifiedPrefix + secretKey.source + optionalKeyEnd + separator.source
+  + "|" + secretFlagName.source + /\s/.source + /|\[masked\]\\?["'](?=\s*[,}\]])/.source + ")";
 
 function assignments(keyEnd, unquoted, key = secretKey) {
   const prefix = key.source + keyEnd + separator.source;
-  return new RegExp("(" + prefix + ")" + scheme.source + "(" + quotedValue.source + "|" + unquoted + ")", "gi");
+  return new RegExp("(" + prefix + ")" + nestedAssignment + scheme.source + nestedAssignment + "(" + quotedValue.source + "|" + unquoted + ")", "gi");
 }
 
-// A JSON delimiter ends an unquoted scalar. In plain text commas can be part
+// A JSON delimiter ends an unquoted scalar. In plain text commas and semicolons can be part
 // of a password, except where the next secret assignment begins.
-const jsonSecret = assignments(/\\?["']/.source, /[^\s,}\]]+/.source);
-const plainSecret = assignments("", "(?:[^\\s,]|,(?!" + secretKey.source + separator.source + "))+");
-// Unquoted phrases can contain spaces. Stop at the line or table cell boundary.
-const passphrase = assignments("", /[^\r\n]+/.source,
-  /(?<![\w-])[\w-]*(?:passphrase|password|passwd|pwd)[\w-]*/);
-const tableSecret = new RegExp("(\\|[ \\t]*[*`]*" + secretKey.source + "[*`]*[ \\t]*\\|)([^|\\r\\n]+)", "gi");
-const secretFlag = new RegExp(/(--(?:password|passphrase|token|secret|api-key|client-secret)\s+)/.source
-  + "(" + quotedValue.source + "|\\S+)", "gi");
-const bearer = new RegExp(/\bbearer(?!\s+tokens?\s+(?:is|are|was|were)\b)\s+/.source
-  + "(?:" + quotedValue.source + "|\\S+)", "gi");
+const nestedJsonSecret = "(?!\\s|\\\\[nrt])"
+  + "(?!\\[" + jsonWs + "(?:\\[" + jsonWs + ")*\\])"
+  + "(?!(?:\\[" + jsonWs + ")+(?:(?:" + /\\?["']/.source + ")?" + /\[masked\]|(?:null|true|false)(?=[\s,\]]|$)|\{/.source + "))"
+  + "(?!(?:\\[" + jsonWs + ")*\\{" + jsonWs + "(?:" + /\\?["']/.source + ")?" + qualifiedPrefix + secretKey.source + optionalKeyEnd + separator.source + ")"
+  + "(?!(?<=" + /["'][^"'\r\n]{0,512}["']/.source + jsonWs + ":" + jsonWs + ")\\{" + jsonWs + "(?:\\}|(?:" + /\\?["']/.source + ")?[\\w-]+(?:" + /\\?["']/.source + ")?" + jsonWs + ":))"
+  + "(?!" + keyWrapper + qualifiedPrefix + secretKey.source + optionalKeyEnd + separator.source + "|" + secretFlagName.source + /\s/.source + ")";
+const nextSecret = "(?:" + keyWrapper + qualifiedPrefix + secretKey.source + optionalKeyEnd + separator.source
+  + "|" + secretFlagName.source + /\s|bearer\s/.source + ")";
+const innerJsonSecret = /\\?["']/.source + qualifiedPrefix + secretKey.source + quotedKeyEnd + separator.source;
+const jsonUnquoted = "(?:(?!" + innerJsonSecret + ")(?:" + /[^\s,;}\]]|;/.source + "(?!" + nextSecret + ")))+";
+const jsonSecret = assignments(quotedKeyEnd, "\\[masked\\]|" + nestedJsonSecret + jsonUnquoted);
+const plainSecret = assignments(dottedSuffix, "(?:" + /[^\s,;\\]/.source + "|\\\\(?![nrt](?:" + nextSecret + "))|[,;](?!" + nextSecret + "))+");
+// Unquoted phrases can contain spaces (including NBSP). Stop at the end of the line or JSON value,
+// or before another password assignment on the same line. In a table row, this masks the remaining cells too.
+const passwordKey = /(?<![\w-])(?=[\w-]*(?:passphrase|password|passwd|pwd))[\w-]+/;
+const nextPassword = keyWrapper + qualifiedPrefix + passwordKey.source + optionalKeyEnd + separator.source;
+const phraseSep = /(?:[^\S\r\n]+|[,;][^\S\r\n]*)/.source + "(?!" + nextPassword + ")";
+const quotedPhraseSep = /(?:[^\S\r\n]+|;[^\S\r\n]*)/.source + "(?!" + nextPassword + ")";
+const quotedPassword = assignments(quotedKeyEnd, "\\[masked\\]|" + nestedJsonSecret + jsonUnquoted, passwordKey);
+const quotedPassphrase = assignments(quotedKeyEnd,
+  nestedJsonSecret + "(?:" + /\[masked\]|[^\s\r\n,;}\]]/.source + "|" + quotedPhraseSep + ")+", passwordKey);
+// Mask nested phrases and inline nested secrets before plainSecret can take a child label as a parent's value.
+// Neither the start nor the rest of the value may take another label, whose value may be on the next line.
+const nextLabel = "(?!" + /[^\s\w]{0,4}/.source + qualifiedPrefix + secretKey.source + dottedSuffix + /(?:\\?["']|`)?/.source + separator.source
+  + "|" + secretFlagName.source + /\s|bearer\s/.source + /|\[masked\]\\?["'](?=\s*[,}\]])/.source + ")";
+const nestedPhrase = new RegExp("((?<!\\$\\{)" + passwordKey.source + dottedSuffix + separator.source + ")" + nextLabel + scheme.source + nextLabel
+  + "(" + quotedValue.source + "|(?:" + /[^\s,;\\]/.source + "|\\\\(?![nrt](?:" + nextSecret + "))|" + /(?:[,;]|[^\S\r\n]+)/.source + nextLabel + ")+)", "gi");
+const nestedSecret = new RegExp("((?<!\\$\\{)" + secretKey.source + dottedSuffix + separator.source + ")" + nextLabel + scheme.source + nextLabel
+  + "(" + quotedValue.source + "|(?:" + /[^\s,;\\]/.source + "|\\\\(?![nrt](?:" + nextSecret + "))|[,;]" + nextLabel + ")+)", "gi");
+const passphrase = assignments(dottedSuffix,
+  "(?:" + /[^\s\r\n,;\\]/.source + "|\\\\(?![nrt](?:" + nextSecret + "))|" + phraseSep + ")+", passwordKey);
+const yamlBlockTail = /[ \t]*:[ \t]*(?:[!&]\S*[ \t]+)*[|>](?:[+-][1-9]?|[1-9][+-]?)?(?:[ \t]+#.*)?[ \t]*$/;
+const yamlBlockHeader = new RegExp(
+  /^([ \t]*(?:-[ \t]+)*)["']?/.source + qualifiedPrefix + secretKey.source + dottedSuffix + /["']?/.source + yamlBlockTail.source, "i"
+);
+function maskYamlBlockScalars(text) {
+  if (!/[|>]/.test(text)) return text;
+  const lines = text.split(/(\r?\n)/);
+  const out = [];
+  for (let i = 0; i < lines.length; i += 2) {
+    const line = lines[i];
+    const nl = lines[i + 1] ?? "";
+    const m = yamlBlockHeader.exec(line);
+    if (!m) { out.push(line, nl); continue; }
+    const baseIndent = m[1].length;
+    let j = i + 2;
+    let consumed = false;
+    while (j < lines.length) {
+      const nextLine = lines[j];
+      if (nextLine === "" || /^[ \t]+$/.test(nextLine)) {
+        let k = j + 2;
+        while (k < lines.length && (lines[k] === "" || /^[ \t]+$/.test(lines[k]))) k += 2;
+        if (k < lines.length && (/^([ \t]*)/.exec(lines[k])[1].length > baseIndent)) {
+          consumed = true;
+          j = k;
+          continue;
+        }
+        break;
+      }
+      const nextIndent = /^([ \t]*)/.exec(nextLine)[1].length;
+      if (nextIndent > baseIndent) {
+        consumed = true;
+        j += 2;
+        continue;
+      }
+      break;
+    }
+    if (!consumed) { out.push(line, nl); continue; }
+    out.push(line.replace(yamlBlockTail, ": " + MASK), lines[j - 1] ?? "");
+    i = j - 2;
+  }
+  return out.join("");
+}
+const secretKeyI = new RegExp(secretKey.source, "i");
+const secretFlagExact = new RegExp("^(?:" + secretFlagName.source + ")$", "i");
+const metadataKey = /^(?:id|name|label|type|kind|env|user|username|path|status)$/i;
+const timestampKeyName = /^(?:[\w-]+_at|(?:created|updated|expires)At)$/i;
+const timestampKeyPrefix = /(?<![\w-])(?:[\w-]+_at|(?:created|updated|expires)At)\\?["']?\s*[:=]\s*$/i;
+const isoTimestamp = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/;
+const flagCont = /(?:\\\r?\n|\\{3}(?:r\\)?n)[^\S\r\n]*/.source;
+const flagScheme = "(?:(?:basic|bearer|token|apikey)\\s+(?![:=])(?:" + flagCont + ")*)?";
+const secretFlagHeader = new RegExp("(" + secretFlagName.source + ")(?:(" + separator.source
+  + "(?:" + flagCont + ")*" + flagScheme + "|(?:[^\\S\\r\\n]|" + flagCont + ")+" + flagScheme + ")|"
+  + "(" + /\\?["']/.source + jsonWs + "," + jsonWs + ")(?=" + /\\?["']/.source + ")" + ")", "gi");
+const nextSecretAt = new RegExp("^(?:" + nextSecret + ")", "i");
+const flagQuotedBeforeColon = new RegExp("(" + secretFlagName.source + /[ \t]+/.source + ")(" + quotedValue.source + ")(?=\\s*:)", "gi");
+
+function scanQuotedEnd(text, i) {
+  if (text.startsWith('\\"', i)) {
+    let end = i + 2;
+    while (end < text.length && !text.startsWith('\\"', end)) {
+      if (text.startsWith('\\\\\\\\', end)) end += 4;
+      else if (text.startsWith('\\\\\\"', end)) end += 4;
+      else if (text[end] === "\\") end += 2;
+      else end += 1;
+    }
+    return { open: '\\"', end: Math.min(end + 2, text.length) };
+  }
+  const q = text[i];
+  let end = i + 1;
+  while (end < text.length) {
+    if (text[end] === "\\" && end + 1 < text.length) { end += 2; continue; }
+    if (text[end] === q) { end++; break; }
+    end++;
+  }
+  return { open: q, end };
+}
+
+function skipJsonWs(text, i) {
+  while (i < text.length) {
+    if (/\s/.test(text[i])) { i++; continue; }
+    if (text[i] === "\\" && (text[i + 1] === "n" || text[i + 1] === "r" || text[i + 1] === "t")) { i += 2; continue; }
+    break;
+  }
+  return i;
+}
+
+function scanBalanced(text, start, openCh, closeCh) {
+  let i = start + 1;
+  let depth = 1;
+  while (i < text.length && depth > 0) {
+    if (text[i] === '"' || text[i] === "'" || text.startsWith('\\"', i)) {
+      i = scanQuotedEnd(text, i).end;
+      continue;
+    }
+    if (text[i] === openCh) depth++;
+    else if (text[i] === closeCh) depth--;
+    i++;
+  }
+  return i;
+}
+
+function maskSecretObject(text, start, depth) {
+  const end = scanBalanced(text, start, "{", "}");
+  if (depth >= 8) return { out: MASK, end };
+  let out = "{";
+  let i = start + 1;
+  const limit = text[end - 1] === "}" ? end - 1 : end;
+  while (i < limit) {
+    const wsEnd = skipJsonWs(text, i);
+    if (wsEnd > i) { out += text.slice(i, wsEnd); i = wsEnd; continue; }
+    if (text[i] === ",") { out += ","; i++; continue; }
+    let rawKey;
+    if (text[i] === '"' || text[i] === "'" || text.startsWith('\\"', i)) {
+      const keySpan = scanQuotedEnd(text, i);
+      const keyToken = text.slice(i, keySpan.end);
+      const afterKey = skipJsonWs(text, keySpan.end);
+      if (afterKey >= limit || text[afterKey] !== ":") {
+        out += keySpan.open + MASK + keySpan.open;
+        i = keySpan.end;
+        continue;
+      }
+      rawKey = keyToken.slice(keySpan.open.length, keyToken.endsWith(keySpan.open) ? -keySpan.open.length : undefined);
+      out += keyToken + text.slice(keySpan.end, afterKey) + ":";
+      i = afterKey + 1;
+    } else {
+      let j = i;
+      while (j < limit && !/[\s,:{}[\]"'\\]/.test(text[j])) j++;
+      if (j === i) { out += text[i]; i++; continue; }
+      const word = text.slice(i, j);
+      const afterWord = skipJsonWs(text, j);
+      if (afterWord < limit && text[afterWord] === ":") {
+        rawKey = word;
+        out += word + text.slice(j, afterWord) + ":";
+        i = afterWord + 1;
+      } else {
+        out += /^(?:null|true|false)$/.test(word) ? word : MASK;
+        i = j;
+        continue;
+      }
+    }
+    const valStart = skipJsonWs(text, i);
+    out += text.slice(i, valStart);
+    i = valStart;
+    if (i >= limit) break;
+    const keepMeta = metadataKey.test(rawKey) && !secretKeyI.test(rawKey);
+    const isTsKey = timestampKeyName.test(rawKey);
+    if (text.startsWith(MASK, i)) {
+      out += MASK; i += MASK.length; continue;
+    }
+    if (text[i] === "[" || text[i] === "{") {
+      const res = (text[i] === "[" ? maskSecretArray : maskSecretObject)(text, i, depth + 1);
+      out += res.out; i = res.end;
+      continue;
+    }
+    if (text[i] === '"' || text[i] === "'" || text.startsWith('\\"', i)) {
+      const vSpan = scanQuotedEnd(text, i);
+      const vToken = text.slice(i, vSpan.end);
+      const vRaw = vToken.slice(vSpan.open.length, vToken.endsWith(vSpan.open) ? -vSpan.open.length : undefined);
+      const keepVal = keepMeta || (isTsKey && isoTimestamp.test(vRaw));
+      out += keepVal ? vToken : vSpan.open + MASK + vSpan.open;
+      i = vSpan.end;
+      continue;
+    }
+    const sStart = i;
+    while (i < limit && !/[,}\]]/.test(text[i]) && text[i] !== "\r" && text[i] !== "\n"
+      && !(text[i] === "\\" && (text[i + 1] === "n" || text[i + 1] === "r"))) i++;
+    if (i === sStart) { out += text[i]; i++; continue; }
+    let sEnd = i;
+    while (sEnd > sStart && /\s/.test(text[sEnd - 1])) sEnd--;
+    const scalar = text.slice(sStart, sEnd);
+    const keepScalar = keepMeta || (isTsKey && isoTimestamp.test(scalar)) || /^(?:null|true|false)$/.test(scalar);
+    out += (keepScalar ? scalar : MASK) + text.slice(sEnd, i);
+  }
+  if (i > limit) return { out, end: i };
+  if (text[end - 1] === "}") out += "}";
+  return { out, end };
+}
+
+function maskSecretArray(text, start, depth) {
+  if (depth >= 8) {
+    return { out: MASK, end: scanBalanced(text, start, "[", "]") };
+  }
+  let out = "[";
+  let i = start + 1;
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === "]") { out += "]"; i++; break; }
+    if (text.startsWith(MASK, i)) { out += MASK; i += MASK.length; continue; }
+    if (ch === "[") {
+      const nested = maskSecretArray(text, i, depth + 1);
+      out += nested.out; i = nested.end; continue;
+    }
+    if (ch === "{") {
+      const obj = maskSecretObject(text, i, depth + 1);
+      out += obj.out; i = obj.end; continue;
+    }
+    if (ch === "\\" && (text[i + 1] === "n" || text[i + 1] === "r" || text[i + 1] === "t")) {
+      out += text.slice(i, i + 2); i += 2; continue;
+    }
+    if (ch === "," || ch === "}" || /\s/.test(ch)) { out += ch; i++; continue; }
+    if (ch === '"' || ch === "'" || text.startsWith('\\"', i)) {
+      const { open, end } = scanQuotedEnd(text, i);
+      out += open + MASK + open; i = end; continue;
+    }
+    const sStart = i;
+    while (i < text.length && !/[\s,\]{}[]/.test(text[i])
+      && !(text[i] === "\\" && (text[i + 1] === "n" || text[i + 1] === "r" || text[i + 1] === "t"))) i++;
+    if (i === sStart) { out += ch; i++; continue; }
+    const scalar = text.slice(sStart, i);
+    out += /^(?:null|true|false)$/.test(scalar) ? scalar : MASK;
+  }
+  return { out, end: i };
+}
+
+function scanKeyQuote(text, i, maxLen = 512) {
+  const open = text.startsWith('\\"', i) ? '\\"' : text[i];
+  let end = i + open.length;
+  const stop = Math.min(text.length, end + maxLen);
+  while (end < stop) {
+    if (text[end] === "\r" || text[end] === "\n") return null;
+    if (open === '\\"') {
+      if (text.startsWith('\\"', end)) return { open, raw: text.slice(i + 2, end), end: end + 2 };
+      if (text.startsWith('\\\\\\\\', end) || text.startsWith('\\\\\\"', end)) { end += 4; continue; }
+      if (text[end] === "\\" && end + 1 < stop) { end += 2; continue; }
+      end++;
+    } else {
+      if (text[end] === "\\" && end + 1 < stop) { end += 2; continue; }
+      if (text[end] === open) return { open, raw: text.slice(i + 1, end), end: end + 1 };
+      end++;
+    }
+  }
+  return null;
+}
+
+const closes = (text, start) => {
+  const close = text[start] === "{" ? "}" : "]";
+  return text[scanBalanced(text, start, text[start], close) - 1] === close;
+};
+// An unclosed container ends at the first blank line, so it can't take later paragraphs.
+const untilGap = (text, start) => {
+  const gap = closes(text, start) ? -1 : text.slice(start).search(/\n[ \t\r]*\n/);
+  return gap < 0 ? text : text.slice(0, start + gap);
+};
+
+const bareContainerKey = /(?<![\w-])[\w-]+(?=\s*:\s*[\[{])/y;
+
+function maskJsonSecretContainers(text) {
+  if (!/[[{]/.test(text)) return text;
+  let out = "";
+  let pos = 0;
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === '"' || ch === "'" || text.startsWith('\\"', i)) {
+      if (ch === "'" && i > 0 && /\w/.test(text[i - 1]) && i + 1 < text.length && /\w/.test(text[i + 1])) {
+        i++; continue;
+      }
+      const key = scanKeyQuote(text, i);
+      if (key && secretKeyI.test(key.raw)) {
+        const afterKey = skipJsonWs(text, key.end);
+        if (text[afterKey] === ":") {
+          const valStart = skipJsonWs(text, afterKey + 1);
+          if (text.startsWith(MASK, valStart)) {
+            i = valStart + MASK.length;
+            continue;
+          }
+          if (text[valStart] === "[" || text[valStart] === "{") {
+            out += text.slice(pos, valStart);
+            const res = (text[valStart] === "{" ? maskSecretObject : maskSecretArray)(untilGap(text, valStart), valStart, 0);
+            out += res.out;
+            pos = res.end;
+            i = pos;
+            continue;
+          }
+        }
+      }
+      i += text.startsWith('\\"', i) ? 2 : 1;
+      continue;
+    }
+    if (/[\w-]/.test(ch)) {
+      bareContainerKey.lastIndex = i;
+      const bm = bareContainerKey.exec(text);
+      if (bm && secretKeyI.test(bm[0])) {
+        const afterKey = skipJsonWs(text, i + bm[0].length);
+        if (text[afterKey] === ":") {
+          const valStart = skipJsonWs(text, afterKey + 1);
+          if (text.startsWith(MASK, valStart)) {
+            i = valStart + MASK.length;
+            continue;
+          }
+          if ((text[valStart] === "[" || text[valStart] === "{") && closes(text, valStart)) {
+            out += text.slice(pos, valStart);
+            const res = (text[valStart] === "{" ? maskSecretObject : maskSecretArray)(text, valStart, 0);
+            out += res.out;
+            pos = res.end;
+            i = pos;
+            continue;
+          }
+        }
+      }
+      if (bm) { i += bm[0].length; continue; }
+    }
+    i++;
+  }
+  return pos === 0 ? text : out + text.slice(pos);
+}
+
+const quoteMarks = { '"': /(?<!\\)"/g, "'": /(?<!\w)'|'(?!\w)/g, '\\"': /\\"/g };
+// True when a quote opened earlier on this line is still open, as in "deploy --token abc".
+function insideQuote(text, at, open) {
+  const line = text.slice(Math.max(text.lastIndexOf("\n", at - 1) + 1, at - 512), at);
+  return (line.match(quoteMarks[open]) ?? []).length % 2 === 1;
+}
+
+function isJsonEndQuote(text, idx) {
+  const qLen = text.startsWith('\\"', idx) ? 2 : (text[idx] === '"' || text[idx] === "'" ? 1 : 0);
+  if (!qLen) return false;
+  const after = skipJsonWs(text, idx + qLen);
+  return after < text.length && /[,}\]]/.test(text[after]);
+}
+
+function maskSecretFlags(text) {
+  if (!text.includes("--")) return text;
+  const header = new RegExp(secretFlagHeader.source, "gi");
+  let out = "";
+  let pos = 0;
+  let m;
+  while ((m = header.exec(text)) !== null) {
+    if (m.index < pos) continue;
+    const valStart = m.index + m[0].length;
+    const isArgv = Boolean(m[3]);
+    const rest = text.slice(valStart, valStart + 512);
+    if (isArgv) {
+      const { open, end } = scanQuotedEnd(text, valStart);
+      const token = text.slice(valStart, end);
+      const rawArg = token.slice(open.length, token.endsWith(open) ? -open.length : undefined);
+      if (secretFlagExact.test(rawArg) || text[skipJsonWs(text, end)] === ":") {
+        header.lastIndex = valStart;
+        continue;
+      }
+      out += text.slice(pos, valStart) + open + MASK + open;
+      pos = end;
+      header.lastIndex = pos;
+      continue;
+    }
+    // Inline JSON argv assignment like ["--token=first canary","keep"] or ["--token=","--password","canary"]
+    const openBefore = text.startsWith('\\"', m.index - 2) ? '\\"'
+      : (m.index > 0 && (text[m.index - 1] === '"' || text[m.index - 1] === "'") ? text[m.index - 1] : "");
+    if (openBefore && /[:=]/.test(m[2])) {
+      const qStart = m.index - openBefore.length;
+      let prevIdx = qStart - 1;
+      while (prevIdx >= 0) {
+        if (/\s/.test(text[prevIdx])) { prevIdx--; continue; }
+        if (prevIdx >= 1 && text[prevIdx - 1] === "\\" && (text[prevIdx] === "n" || text[prevIdx] === "r" || text[prevIdx] === "t")) {
+          prevIdx -= 2; continue;
+        }
+        break;
+      }
+      if (prevIdx >= 0 && (text[prevIdx] === "[" || text[prevIdx] === ",")) {
+        const span = scanQuotedEnd(text, qStart);
+        const closePos = span.end - openBefore.length;
+        if (closePos >= valStart && text.startsWith(openBefore, closePos) && isJsonEndQuote(text, closePos)) {
+          out += text.slice(pos, valStart) + MASK;
+          pos = closePos;
+          header.lastIndex = pos;
+          continue;
+        }
+      }
+    }
+    const quoted = /^\\?["'`]/.test(rest);
+    if (/^\|(?:\s|$)/.test(rest) || (nextSecretAt.test(rest)
+      && (!quoted || text[skipJsonWs(text, scanQuotedEnd(text, valStart).end)] === ":"))) continue;
+    let i = valStart;
+    let quoteOpen = "";
+    while (i < text.length) {
+      if (i > valStart && isJsonEndQuote(text, i)) break;
+      const ch = text[i];
+      if (/\s/.test(ch)) break;
+      if ((ch === "," || ch === ";") && nextSecretAt.test(text.slice(i + 1, i + 257))) break;
+      if (ch === "$" && text[i + 1] === "'") {
+        let j = i + 2;
+        let closed = false;
+        let eol = -1;
+        while (j < text.length) {
+          if (eol < 0 && (text[j] === "\r" || text[j] === "\n")) eol = j;
+          if (text[j] === "\\" && j + 1 < text.length) { j += 2; continue; }
+          if (text[j] === "'") { j++; closed = true; break; }
+          j++;
+        }
+        i = (!closed && eol >= 0) ? eol : j;
+        continue;
+      }
+      if (ch === '"' || ch === "'" || ch === "`" || text.startsWith('\\"', i)) {
+        const open = text.startsWith('\\"', i) ? '\\"' : ch;
+        if (i > valStart && ch === "'" && /^\w'(?:s|d|t|m|ve|re|ll)\b/i.test(text.slice(i - 1, i + 4))) { i++; continue; }
+        if (i > valStart && (open === "`" || open === openBefore || insideQuote(text, m.index, open))) {
+          break;
+        }
+        let j = i + open.length;
+        let closed = false;
+        let eol = -1;
+        while (j < text.length) {
+          if (eol < 0 && (text[j] === "\r" || text[j] === "\n")) eol = j;
+          if (open === '\\"') {
+            if (text.startsWith('\\"', j)) { j += 2; closed = true; break; }
+            if (text.startsWith('\\\\\\\\', j) || text.startsWith('\\\\\\"', j)) { j += 4; continue; }
+            if (text[j] === "\\" && j + 1 < text.length) { j += 2; continue; }
+            j++;
+          } else {
+            if (open !== "`" && text[j] === "\\" && j + 1 < text.length) { j += 2; continue; }
+            if (text[j] === open) { j++; closed = true; break; }
+            j++;
+          }
+        }
+        if (i > valStart && !closed && (i + open.length >= text.length || /[\s,;\])}]/.test(text[i + open.length]))) {
+          break;
+        }
+        if (eol >= 0 && !closed) j = eol;
+        if (i === valStart && closed && (j >= text.length || /[\s,;\])}]/.test(text[j]))) quoteOpen = open;
+        i = j;
+        continue;
+      }
+      if (ch === "\\" && (text[i + 1] === "n" || text[i + 1] === "r" || text[i + 1] === "t") && nextSecretAt.test(text.slice(i + 2, i + 258))) break;
+      if (ch === "\\" && i + 1 < text.length) {
+        i += (text[i + 1] === "\r" && text[i + 2] === "\n") ? 3 : 2;
+        continue;
+      }
+      i++;
+    }
+    if (i === valStart) continue;
+    out += text.slice(pos, valStart) + (quoteOpen ? quoteOpen + MASK + quoteOpen : MASK);
+    pos = i;
+    header.lastIndex = pos;
+  }
+  return pos === 0 ? text : out + text.slice(pos);
+}
+
+const tableSecret = new RegExp("(\\|[ \\t]*[*`]*(?:[^|\\r\\n]{0,64}[^\\w|\\r\\n-])?" + secretKey.source
+  + dottedSuffix + "[*`]*[ \\t]*\\|)([^|\\r\\n]+)", "gi");
+const bearer = new RegExp(/(?:(?<!\w)|(?<=\\[nrt]))bearer\b(?!\s+tokens?\s+(?:is|are|was|were)\b)(?:\s*[:=]\s*|\s+)(?:bearer\s+)*/.source
+  + "(?!" + secretFlagName.source + /\s/.source + ")"
+  + "(?:" + quotedValue.source + "|(?:" + /[^\s,;\\]/.source + "|\\\\(?![nrt](?:" + nextSecret + "))|" + /[,;]/.source + "(?!" + nextSecret + "))+)", "gi");
 const agentId = /^(?:claude[12]|codex|cursor|cos)$/;
 const tokenCount = /(?<![\w-])(?:(?:input|output|total|max)_tokens|\w+_tokens\\?["'])\s*[:=]\s*(?:\\?["'])?/i;
 // Skip numeric token counts in the account-ID pass as well, even at 12 digits.
@@ -97,7 +571,9 @@ function maskAssignment(match, prefix, auth, value) {
   const quote = opening && value.endsWith(opening) ? opening : "";
   const raw = quote ? value.slice(quote.length, -quote.length) : value;
   if (!auth) {
+    if (/^\[masked\](?:\\?["'])?$/.test(value)) return match;
     if (tokenCount.test(prefix) && /^\d+$/.test(raw)) return match;
+    if (timestampKeyPrefix.test(prefix) && isoTimestamp.test(raw)) return match;
     if (agentId.test(raw) || /^#\d+$/.test(raw)) return match;
   }
   return prefix + quote + MASK + quote;
@@ -133,12 +609,24 @@ function maskLongRun(value, offset, text) {
 }
 
 function maskHost(host, name, tld, offset, text) {
-  if (fileExtensions.has(tld.toLowerCase())) return host;
   const inPath = text[offset - 1] === "/" && text[offset - 2] !== "/";
   // A slash that follows a path character continues a relative or nested path
   // (src/board.ts, snapshots/component.test.snap). A slash that starts a token
   // (/db.example/health) begins an absolute path or a host; treat it as a host.
-  if (inPath && /[\w.~-]/.test(text[offset - 2] ?? "")) return host;
+  const nestedPath = inPath && /[\w.~-]/.test(text[offset - 2] ?? "");
+  if (nestedPath) return host;
+  const rest = host.slice(name.length + 1 + tld.length);
+  const prev = text[offset - 1] ?? "";
+  const inQueryValue = /[?&][^=\s?&]{1,128}=(?:\/|%2f|(?:https?%3a)?(?:%2f){1,2})?$/i.test(text.slice(Math.max(0, offset - 150), offset));
+  const queryDelimAfter = /^[?#&][\w%]/.test(text.slice(offset + host.length, offset + host.length + 2));
+  const explicitHost = (prev === "/" && (/^[:/]/.test(rest) || queryDelimAfter))
+    || inQueryValue
+    || /^:\d+\//.test(rest)
+    || (/^[:/]/.test(rest) && queryDelimAfter);
+  const fileRef = /^(?:md|txt|html|css|[mc]?[jt]sx?|jsonc?|ya?ml|toml|sql|csv|log|pdf|docx|xlsx|png|jpe?g|svg|xml)$/i.test(tld)
+    && /^(?::\d+)?$/.test(rest) && !/^\?[\w%]/.test(text.slice(offset + host.length, offset + host.length + 2));
+  if (explicitHost && !fileRef) return MASK;
+  if (fileExtensions.has(tld.toLowerCase())) return host;
   if (/^[A-Z][a-z]+$/.test(tld) && !/^(?:com|org|net|io|dev|test|example|internal|cloud)$/i.test(tld)) {
     // A missing space can join a sentence to an agent ID or filename.
     const labels = name.toLowerCase().split(".");
@@ -148,29 +636,49 @@ function maskHost(host, name, tld, offset, text) {
 }
 
 export function maskSensitive(text, token, field) {
-  text = text.replace(pemKey, MASK).replace(barePgpKey, MASK);
+  text = maskJsonSecretContainers(maskYamlBlockScalars(text.replace(pemKey, MASK).replace(barePgpKey, MASK)));
   if (token) text = text.replaceAll(token, MASK);
   // A validated project name can itself look like a hash or an AWS ID.
   if (field === "project_id" && validProject(text)) return credential.test(text) ? MASK : text;
-  return text
-    .replace(/(?:\barn:|(?<![a-z0-9+.-])[a-z][a-z0-9+.-]*:\/\/|(?<![\w+./-])\/\/(?=\S))[^\s<>"']*/gi, MASK)
+  text = maskSecretFlags(
+    text
+      .replace(/(?:\barn:|(?<![a-z0-9+.-])[a-z][a-z0-9+.-]*:\/\/|(?<![a-z0-9+.-])https?%3a%2f%2f|(?<![\w+./-])\/\/(?=\S))[^\s<>"']*/gi, MASK)
+      .replace(tableSecret, (match, key, cell) =>
+        agentId.test(cell.trim()) ? match : key + cell.replace(/\S(?:.*\S)?/s, MASK)),
+  );
+  text = text
+    .replace(quotedPassword, maskAssignment)
     .replace(jsonSecret, maskAssignment)
-    .replace(tableSecret, (match, key, cell) =>
-      agentId.test(cell.trim()) ? match : key + cell.replace(/\S(?:.*\S)?/s, MASK))
-    .replace(passphrase, maskAssignment)
-    .replace(plainSecret, maskAssignment)
-    .replace(secretFlag, (match, flag, value) => maskAssignment(match, flag, true, value))
+    .replace(nestedPhrase, maskAssignment)
+    .replace(nestedSecret, maskAssignment)
+    .replace(plainSecret, maskAssignment);
+  return text
     .replace(bearer, MASK)
+    .replace(quotedPassphrase, maskAssignment)
+    .replace(passphrase, maskAssignment)
+    .replace(flagQuotedBeforeColon, (match, prefix, value) => {
+      const opening = value.match(/^(?:\\?["']|`)/)?.[0];
+      const quote = opening && value.endsWith(opening) ? opening : "";
+      return prefix + quote + MASK + quote;
+    })
     .replace(credentials, maskCredential)
     .replace(/(?<![a-z0-9])[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}(?![a-z0-9])/gi, MASK)
     .replace(/(?<![a-zA-Z0-9])(?:AKIA|ASIA)[A-Z0-9]{16}(?![a-zA-Z0-9])/g, MASK)
-    .replace(/(?<![\w.+%-])[\w.+%-]+@[\w.-]+/g,
-      address => /@(?:[\w-]+\.(?:service|timer)|\d+\.\d+\.\d+)\.?$/.test(address) ? address : MASK)
-    .replace(/(?:(?<![a-z0-9])[\da-f]{1,4}:|::)[\da-f:]*(?:\.\d{1,3}){0,3}(?:%[\w.-]+)?/gi,
-      ip => isIPv6(ip) || (ip.endsWith(":") && isIPv6(ip.slice(0, -1))) ? MASK : ip)
-    .replace(/(?<![a-z0-9])(?:\d{1,3}\.){3}\d{1,3}(?![a-z0-9])/gi, MASK)
-    .replace(/(?<![\w.-])([\w-]{1,63}(?:\.[\w-]{1,63})*)\.([a-z]{2,24})\b(?::\d+)?(?:\/[^\s<>"']*)?/gi, maskHost)
-    .replace(/(?<![\w-])localhost(?![\w-])(?::\d+)?(?:\/[^\s<>"']*)?/gi, MASK)
+    .replace(/(?<![\w.+%-])(?:[\w.+-]|%(?!40))+(?:@|%40)[\w.-]+/gi,
+      (address, offset, full) => {
+        const after = full.slice(offset + address.length, offset + address.length + 3);
+        if (/(?:@|%40)(?:[\w-]+\.(?:service|timer)|\d+\.\d+\.\d+)\.?$/i.test(address) && !/^(?:[:/?#&]|%(?:3a|2f|3f|23|26))/i.test(after)) return address;
+        return MASK;
+      })
+    .replace(/\[((?:(?<![a-z0-9])[\da-f]{1,4}:|::)[\da-f:]*(?:\.\d{1,3}){0,3}(?:%[\w.-]+)?)\](?::\d+)?(?:\/[^\s<>"'?#&]*)?|(?:(?<![a-z0-9])[\da-f]{1,4}:|::)[\da-f:]*(?:\.\d{1,3}){0,3}(?:%[\w.-]+)?/gi,
+      (match, bracketed) => {
+        const ip = bracketed ?? match;
+        return isIPv6(ip) || (ip.endsWith(":") && isIPv6(ip.slice(0, -1))) ? MASK : match;
+      })
+    .replace(/(?:(?<![a-z0-9])|(?<=%[\da-f]{2}))(?:\d{1,3}\.){3}\d{1,3}(?![a-z0-9])(?:(?::|%3a)\d+)?(?:(?:\/|%2f)[^\s<>"'?#&]*)?/gi, MASK)
+    .replace(/(?:(?<![\w.%-])|(?<=%[\da-f]{2}))([\w-]{1,63}(?:\.[\w-]{1,63})*)\.([a-z]{2,24})\b(?:(?::|%3a)\d+)?(?:(?:\/|%2f)[^\s<>"'?#&]*)?/gi, maskHost)
+    .replace(/(?:(?<![\w-])|(?<=%[\da-f]{2}))localhost(?![\w-])(?:(?::|%3a)\d+)?(?:(?:[/?#]|%2f|%3f|%23)[^\s<>"']*)?/gi, MASK)
+    .replace(/\[masked\](?:(?::|%3a)\d+)?(?:(?:\/|%2f)[^\s<>"'?#&]*)?(?:[?#&]|%3f|%23|%26)[^\s<>"']+|\[masked\](?::|%3a)\d+(?:(?:\/|%2f)[^\s<>"']*)?/gi, MASK)
     .replace(/(?<![a-z0-9])ip-(?:\d{1,3}-){3}\d{1,3}(?![a-z0-9])/gi, MASK)
     .replace(/(?<![a-zA-Z0-9])(?:(?:i|ami|d)-[a-z0-9]{6,}|E[A-Z0-9]{13})(?![a-zA-Z0-9])/g,
       id => /\d/.test(id) ? MASK : id)
@@ -370,8 +878,8 @@ async function triage(event, env, zone) {
   const mentions = new Set();
   const progress = { posts_started: false };
   try {
-    await verifyZone(zone, env);
     if (!context.project_id) throw new Error("invalid_project_id");
+    await verifyZone(zone, env);
     if (await readPosts(project_id, targeted, env, posts, mentions, progress)) {
       result.has_more = result.truncated = true;
     }

@@ -1749,3 +1749,155 @@ test("busy codex falls back to waking normally when updated_at is missing, null,
   await simLargeSkew.at(100_000);
   assert.equal(simLargeSkew.calls.length, 1);
 });
+
+test("withheld codex retry schedules one undeliverable alert after the stale-busy window", async () => {
+  let now = 100_000;
+  let calls = 0;
+  const alerts = [];
+  const logs = [];
+  const state = {};
+  const agent = { ...codex, last_read_seq: 0, status: "busy" };
+  const fetchImpl = async (url, options) => {
+    if (url.href === env.COS_WEBHOOK_URL) {
+      alerts.push(JSON.parse(options.body));
+      return new Response(null, { status: 204 });
+    }
+    return Response.json(url.pathname.endsWith("/agents") ? { agents: [agent] } : feed(codex));
+  };
+  const run = async () => { calls++; return { code: 1, output: "gRPC: mutation outcome unknown" }; };
+  const { tick } = createPoller({
+    env, state, fetchImpl, run, now: () => now,
+    log: (event, a, attempt, details) => logs.push({ event, agent: a, attempt, ...details }),
+  });
+
+  // Attempt 1 is ambiguous ("uncertain") and sets check=true without scheduling an alert.
+  await tick();
+  assert.equal(calls, 1);
+  assert.equal(state["sample:codex:targeted"].check, true);
+  assert.equal(state["sample:codex:targeted"].alertAt, undefined);
+
+  // When the retry comes due, codex is busy so the retry is withheld and alertAt is scheduled.
+  const firstCheck = state["sample:codex:targeted"].nextAt;
+  now = firstCheck;
+  await tick();
+  assert.equal(calls, 1);
+  assert.equal(alerts.length, 0);
+  assert.equal(state["sample:codex:targeted"].alertAt, firstCheck + CODEX_BUSY_STALE_MS);
+  assert.ok(logs.some(l => l.event === "retry_withheld" && l.agent === "codex"));
+
+  // Repeated withheld checks before the deadline do not push alertAt out or fire early.
+  now = firstCheck + 60_000;
+  await tick();
+  assert.equal(state["sample:codex:targeted"].alertAt, firstCheck + CODEX_BUSY_STALE_MS);
+  assert.equal(alerts.length, 0);
+
+  // Once the stale-busy window elapses, exactly one undeliverable alert fires.
+  now = firstCheck + CODEX_BUSY_STALE_MS;
+  await tick();
+  assert.equal(alerts.length, 1);
+  assert.equal(alerts[0].kind, "undeliverable");
+  assert.equal(alerts[0].agent_id, "codex");
+  assert.equal(state["sample:codex:targeted"].alerted, true);
+
+  // Further withheld checks do not re-alert.
+  now = firstCheck + CODEX_BUSY_STALE_MS + 60_000;
+  await tick();
+  assert.equal(alerts.length, 1);
+});
+
+test("ambiguous codex resume followed by repeated fresh busy heartbeats still alerts once", async () => {
+  let now = 100_000;
+  let calls = 0;
+  const alerts = [];
+  const logs = [];
+  const state = {};
+  let status = "idle";
+  let updatedAt = 100_000;
+  const fetchImpl = async (url, options) => {
+    if (url.href === env.COS_WEBHOOK_URL) {
+      alerts.push(JSON.parse(options.body));
+      return new Response(null, { status: 204 });
+    }
+    const current = { ...codex, status, updated_at: updatedAt };
+    return Response.json(url.pathname.endsWith("/agents") ? { agents: [current] } : feed(current));
+  };
+  const run = async () => { calls++; return { code: 1, output: "gRPC: mutation outcome unknown" }; };
+  const { tick } = createPoller({
+    env, state, fetchImpl, run, now: () => now,
+    log: (event, a, attempt, details) => logs.push({ event, agent: a, attempt, ...details }),
+  });
+
+  // Attempt 1 is ambiguous ("uncertain") and sets check=true.
+  await tick();
+  assert.equal(calls, 1);
+  assert.equal(state["sample:codex:targeted"].check, true);
+  assert.equal(state["sample:codex:targeted"].alertAt, undefined);
+
+  // When retry comes due, codex keeps refreshing busy heartbeats every 10 minutes.
+  const firstDue = state["sample:codex:targeted"].nextAt;
+  status = "busy";
+  for (let m = 0; m < 3; m++) {
+    now = firstDue + m * 600_000;
+    updatedAt = now;
+    await tick();
+    assert.equal(calls, 1);
+    assert.equal(alerts.length, 0);
+  }
+  assert.equal(state["sample:codex:targeted"].alertAt, firstDue + CODEX_BUSY_STALE_MS);
+  assert.ok(logs.some(l => l.event === "deferred_busy" && l.agent === "codex"));
+
+  // At 30 minutes past first due deferral, one undeliverable alert fires even with fresh busy heartbeat.
+  now = firstDue + CODEX_BUSY_STALE_MS;
+  updatedAt = now;
+  await tick();
+  assert.equal(alerts.length, 1);
+  assert.equal(alerts[0].kind, "undeliverable");
+  assert.equal(alerts[0].agent_id, "codex");
+  assert.equal(state["sample:codex:targeted"].alerted, true);
+
+  // Further busy heartbeats do not re-alert.
+  now += 600_000;
+  updatedAt = now;
+  await tick();
+  assert.equal(alerts.length, 1);
+});
+
+test("ambiguous codex resume that returns to idle before alertAt wakes cleanly with no alert", async () => {
+  let now = 100_000;
+  let calls = 0;
+  const alerts = [];
+  const state = {};
+  let status = "idle";
+  let updatedAt = 100_000;
+  const fetchImpl = async (url, options) => {
+    if (url.href === env.COS_WEBHOOK_URL) {
+      alerts.push(JSON.parse(options.body));
+      return new Response(null, { status: 204 });
+    }
+    const current = { ...codex, last_read_seq: 0, status, updated_at: updatedAt };
+    return Response.json(url.pathname.endsWith("/agents") ? { agents: [current] } : feed(current));
+  };
+  const run = async () => {
+    calls++;
+    return calls === 1 ? { code: 1, output: "gRPC: mutation outcome unknown" } : { code: 0 };
+  };
+  const { tick } = createPoller({ env, state, fetchImpl, run, log: silent, now: () => now });
+
+  await tick();
+  assert.equal(calls, 1);
+  const firstDue = state["sample:codex:targeted"].nextAt;
+  status = "busy";
+  now = firstDue;
+  updatedAt = now;
+  await tick();
+  assert.equal(state["sample:codex:targeted"].alertAt, firstDue + CODEX_BUSY_STALE_MS);
+
+  // Codex becomes idle before the 30m alert deadline: attempt 2 runs and clears alertAt.
+  status = "idle";
+  now = firstDue + 600_000;
+  updatedAt = now;
+  await tick();
+  assert.equal(calls, 2);
+  assert.equal(alerts.length, 0);
+  assert.equal(state["sample:codex:targeted"].alertAt, undefined);
+});

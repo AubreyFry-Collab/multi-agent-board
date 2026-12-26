@@ -402,6 +402,12 @@ export function createPoller({
       ) {
         // Codex Cloud turns fail on resume while already running. Defer cleanly without
         // burning a retry attempt until codex heartbeats idle or the stale-busy limit passes.
+        // If a previous resume was ambiguous, still schedule one undeliverable alert so
+        // continuously refreshed busy heartbeats cannot suppress the alert indefinitely.
+        if (!dryRun && previous?.check && !previous.alerted && previous.alertAt === undefined) {
+          previous.alertAt = now() + CODEX_BUSY_STALE_MS;
+          save();
+        }
         log("deferred_busy", agent, attempt, { project_id });
         return;
       } else if (dryRun) {
@@ -472,8 +478,8 @@ export function createPoller({
         if (retry === undefined || !current() || state[key(target)] !== previous) return;
         if (!retry) {
           previous.nextAt = now() + MINUTE;
-          // A seat that stays busy (or whose session never matches) withholds the retry
-          // indefinitely. Schedule one undeliverable alert so CoS learns about it.
+          // A seat that stays offline or stale-busy withholds the retry indefinitely.
+          // Schedule one undeliverable alert so CoS learns about it.
           if (!previous.alerted && previous.alertAt === undefined) {
             previous.alertAt = now() + CODEX_BUSY_STALE_MS;
           }

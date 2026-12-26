@@ -967,3 +967,294 @@ test("a failed zone check never marks a targeted receipt uncertain", async t => 
     assert.ok(b.calls.every(c => c.path === "/api/zone"), mode);
   }
 });
+
+test("passphrase masking never exposes a second credential on the next line or in quoted keys", () => {
+  assert.equal(maskSensitive("password=first token=\nsecond"), "password=[masked]\n[masked]");
+  assert.equal(maskSensitive('password=first token="line1\nline2"'), "password=[masked]");
+  assert.equal(maskSensitive('"password": first token=\nsecond'), '"password": [masked]\n[masked]');
+  assert.equal(maskSensitive('"DB_PASSWORD": foo token="line1\nline2"'), '"DB_PASSWORD": [masked]');
+  assert.equal(maskSensitive('"DB_PASSWORD": foo bar baz'), '"DB_PASSWORD": [masked]');
+  assert.equal(maskSensitive("'DB_PASSWORD': foo bar baz"), "'DB_PASSWORD': [masked]");
+  assert.equal(maskSensitive('{"DB_PASSWORD": "foo bar", "other": "ok"}'), '{"DB_PASSWORD": "[masked]", "other": "ok"}');
+  assert.equal(maskSensitive('{"credentials": {"password": "hunter2"}}'), '{"credentials": {"password": "[masked]"}}');
+  assert.equal(maskSensitive('{"credentials":{"token.txt":"canary"}}'), '{"credentials":{"token.txt":"[masked]"}}');
+  assert.equal(maskSensitive('{"credentials": {"token.txt": "canary"}}'), '{"credentials": {"token.txt": "[masked]"}}');
+  assert.equal(maskSensitive("credentials:\n  passphrase: canary"), "credentials:\n  passphrase: [masked]");
+  assert.equal(maskSensitive("credentials:\n  password: two words"), "credentials:\n  password: [masked]");
+  assert.equal(maskSensitive("credentials:\n  token: canary"), "credentials:\n  token: [masked]");
+  assert.equal(maskSensitive("password=one passphrase=\ncorrect horse battery staple"), "password=[masked] passphrase=\n[masked]");
+  assert.equal(maskSensitive('"password": one "passphrase":\ncorrect horse battery staple'), '"password": [masked] "passphrase":\n[masked]');
+  assert.equal(maskSensitive('"credentials.json":\n  token: canary'), '"credentials.json":\n  token: [masked]');
+  assert.equal(maskSensitive("credentials:\n  token : canary"), "credentials:\n  token : [masked]");
+  assert.equal(maskSensitive('{"credentials.json":[{"token": "canary"}]}'), '{"credentials.json":[{"token": "[masked]"}]}');
+  assert.equal(maskSensitive("password=one,passphrase=\ncorrect horse battery staple"), "password=[masked],passphrase=\n[masked]");
+  assert.equal(maskSensitive("password=one;passphrase=\ncorrect horse battery staple"), "password=[masked];passphrase=\n[masked]");
+  assert.equal(maskSensitive("passphrase: correct\u00a0horse battery staple"), "passphrase: [masked]");
+  assert.equal(maskSensitive("credentials:\n  passphrase: |-\n    canary"), "credentials:\n  passphrase: [masked]");
+});
+
+test("token-leading slash hosts with ports, paths or queries are masked while nested paths and query hosts behave", () => {
+  for (const host of [
+    "/cache.service:6379/0", "/cache.Service:6379/0", "/cache.service/health",
+    "/host.rs:443/health", "/host.rs?key=secret", "/db.Local?key=demo",
+    "/api.example?key=sample", "/api.example#frag",
+  ]) {
+    assert.equal(maskSensitive("see " + host), "see /[masked]", host);
+  }
+  assert.equal(maskSensitive("GET /reports/export.csv?db=db.prod.acme.com"), "GET /reports/export.csv?db=[masked]");
+  assert.equal(maskSensitive("GET /reports/2026.csv/export?db=db.prod.acme.com"), "GET /reports/2026.csv/export?db=[masked]");
+  assert.equal(maskSensitive("GET /list?path=src/2026.csv/export&db=db.prod.acme.com"), "GET /list?path=src/2026.csv/export&db=[masked]");
+  assert.equal(maskSensitive("GET /list?db=cache.Service:6379/0"), "GET /list?db=[masked]");
+  assert.equal(maskSensitive("GET /list?db=db.Local:5432"), "GET /list?db=[masked]");
+  for (const input of [
+    "credentials: passphrase: correct horse battery staple",
+    "credentials: {passphrase: correct horse battery staple}",
+    "secret: passphrase=correct horse battery staple",
+    "**Credentials:**\n**Passphrase:** correct horse battery staple",
+    "credentials:\n* passphrase: correct horse battery staple",
+  ]) {
+    assert.doesNotMatch(maskSensitive(input), /horse|staple/, input);
+  }
+  assert.doesNotMatch(maskSensitive("Credentials:\n**Token:** hunter2"), /hunter2/);
+  assert.doesNotMatch(maskSensitive('{"credentials":{"db":{"token":"two words"}}}'), /two|words/);
+  for (const input of [
+    "credentials: {token: canary}",
+    "Credentials: token: canary",
+    "Secrets: API key: canary",
+    "credentials: {api_key: canary}",
+    "credentials: {secret: canary}",
+    '"password": one;token=\ncanary',
+    '{"credentials":{"db":{"auth.token": "canary"}}}',
+    '{"credentials":["first","canary"]}',
+    JSON.stringify(JSON.stringify({ token: { api_key: 'abc"canary' } })),
+    "token: |- # rotated\n  canary\nnext: keep",
+    "password: |2-\n  canary\nnext: keep",
+    "- secret: >-\n    canary\n- other: keep",
+    "db.password: |\n  canary\nnext: keep",
+    "password: !!str |\n  canary\nnext: keep",
+    '{"credentials":\n["first","canary"]}',
+    '{"credentials":[{"tokens":["first","canary"]}]}',
+    JSON.stringify(JSON.stringify({ credentials: [{ token: "first" }, "canary"] })),
+    '{\\"tokens\\":[{\\"id\\":1},\\"canary\\"]}',
+    "credentials: {auth.token: canary}",
+    '"credentials": {token: canary}',
+    '"password": one;auth.token=\ncanary',
+    "password: hunter2 auth.token:\ncanary",
+    "Credentials: --token canary",
+    "token.txt: |-\n  canary\nnext: keep",
+    "secret.key: |\n  canary\nnext: keep",
+    "- token.txt: |-\n    canary\n- other: keep",
+    "GET /login?next=localhost&code=canary",
+    "GET /login?next=192.0.2.1:443/path&code=canary",
+    "GET /login?next=user@192.0.2.1:443/path&code=canary",
+    "GET /login?next=user@localhost:8080/path?code=canary",
+    "--password = canary",
+    "--token : canary",
+    "Run it with --token\nPassword: canary",
+    '{"cmd":"--token arg","token": "canary"}',
+    '--token a;DB_PASSWORD="first canary"',
+    "--access-token canary",
+    "--auth-token canary",
+    "--db-password canary",
+    "Password: one app/token:\ncanary",
+    JSON.stringify(JSON.stringify({ tokens: [{ path: "dir\\" }, "canary"] })),
+    JSON.stringify('{"tokens":\n["first","canary"]}'),
+    '{"tokens":[{"name":"prod","value":"canary"}]}',
+    "token.txt: canary",
+    '"credentials": {token.txt: canary}',
+    '"credentials": token="first canary"',
+    "--password \\'canary\\'",
+    "--password $'canary'",
+    '--token "canary',
+    '--token "two words canary',
+    '--password abc\\"canary',
+    "--password don't-canary",
+    '--access-token sec"canary',
+    "--token\n--password canary",
+    "--token --password canary",
+    "--token one;--auth-token canary",
+    JSON.stringify('{"tokens":[{"value":\n  "canary"}]}'),
+    '{"tokens":[{"name":"prod","value":["first","canary"]}]}',
+    '{"passwords":[{"db":"canary"}]}',
+    '{"prod tokens":[{"value":"canary"}]}',
+    '{"credentials":{"app/token": "canary"}}',
+    '{"app:tokens":["first","canary"]}',
+    "app/token: |-\n  canary",
+    "GET /login?next=[::1]:8080/path&code=canary",
+    "GET /login?next=user@cache.service:443/path&code=canary",
+    "credential_type: token\ntoken: canary",
+    "| Admin password | canary |",
+    "| db.password | canary |",
+    '{"tokens":[{"value":{"raw": "canary"}}]}',
+    '{"tokens":[{"name":"prod","value":{"part":"one","rest":"canary"}}]}',
+    '{"prod: tokens":["first","canary"]}',
+    '{"tokens":[{"app/value":["first","canary"]}]}',
+    '{"credentials":[{"recovery codes":["alpha","canary"]}]}',
+    "--password $'first canary'",
+    '--token "first"canary',
+    '--token "it\'s a canary',
+    '--password "sec"canary',
+    '--password "canary"extra',
+    '--password \\"sec\\"canary',
+    "--token one;Bearer canary",
+    "credential_type: bearer\n--token canary",
+    "password\u00a0: canary",
+    "GET /login?next=cache.service&code=canary",
+    "GET /login?next=cache.service",
+    "GET /login?next=/cache.service&code=canary",
+    "cache.service:443/path?code=canary",
+    '["--password", "canary"]',
+    '["--token", "--password", "canary"]',
+    '{"prod:    tokens":["first","canary"]}',
+    '{"credentials":[{"env":{"tokens":["first","canary"]}}]}',
+    '{"secrets":[{"name":"stripe","env":{"prod":"canary"}}]}',
+    '{"credentials":{"name":"prod","value":"canary"}}',
+    '{"secret":{"value":"canary"}}',
+    '{"tokens":{"prod":"first","dev":"canary"}}',
+    '{"tokens":[{value:"canary"}]}',
+    '--token="first"canary',
+    '--password ",canary"',
+    '--password "}canary"',
+    '--token "first\ncanary"',
+    '--password first\\ canary',
+    '--password \\\ncanary',
+    'api_key: abc\\napi_secret: canary',
+    'token=first\\nBearer canary',
+    '| --token | canary |',
+    '**--token:** canary',
+    '--token (required): canary',
+    '--token := canary',
+    '--token => canary',
+    '--password\u00a0canary',
+    '--token: Bearer canary',
+    '--token=Bearer canary',
+    '--token= --password canary',
+    '--password "secret: a canary"',
+    '{"flag":"--token","password":"canary"}',
+    '--token first" canary"',
+    "--password $'first\ncanary'",
+    '--password \\\n  canary',
+    '["--token=first canary","keep"]',
+    'GET /login?next=%2Fcache.service&code=canary',
+    'curl --oauth2-bearer canary https://x',
+    'GET /reset?email=user%40canary.com',
+    'error: --password "canary": access denied',
+    '--token "canary": denied',
+    '--token (required): \\\n  canary',
+    '{"cmd":"deploy --token \\\n  canary"}',
+    '["--token=","--password","canary"]',
+    '[' + ' '.repeat(16) + '"--token=first canary","keep"]',
+    '{ credentials: { value: "canary" } }',
+    'GET /login?next=https%3A%2F%2Fcache.service%3A443&code=canary',
+    'GET /login?next=http%3A%2F%2F10.0.1.23%3A8080%3Fcode%3Dcanary',
+    '{"tokens":[{value:canary}]}',
+    '{"tokens":[{"issued_at":"canary"}]}',
+    '--password sec"hello\ncanary"',
+    "--password sec'hello\ncanary'",
+    'curl --oauth2-bearer=canary https://x',
+    'X-Bearer: canary',
+    '["--oauth2-bearer","canary"]',
+    'curl --oauth2-bearer \\\n  canary',
+    '--bearer Bearer canary',
+    '--password "passwordcanary": denied',
+    '--password "passwordcanary" : denied',
+    JSON.stringify({ cmd: "--token \\\r\n  canary" }),
+    JSON.stringify({ cmd: "deploy --token \\\n  canary" }),
+    "--token Bearer \\\n  canary",
+    JSON.stringify(JSON.stringify(["--token", "canary"], null, 2)),
+    '["--token=first canary"' + ' '.repeat(40) + ',"keep"]',
+    'GET /login?next=user%40cache.service%3A443&code=canary',
+    'GET /login?next=db.example%23access_token%3Dcanary',
+    '`"credentials"`: {"value":"canary"}',
+    '"credentials" = {"value":"canary"}',
+  ]) {
+    assert.doesNotMatch(maskSensitive(input), /canary/, input);
+  }
+  assert.equal(maskSensitive("--max-tokens 4096"), "--max-tokens 4096");
+  assert.equal(maskSensitive("--password-file /run/pw"), "--password-file /run/pw");
+  assert.equal(maskSensitive('{"credentials":["first","canary"]}'), '{"credentials":["[masked]","[masked]"]}');
+  assert.equal(maskSensitive('{"tokens":[]}'), '{"tokens":[]}');
+  assert.equal(maskSensitive('{"tokens":[null,"secret"]}'), '{"tokens":[null,"[masked]"]}');
+  assert.equal(maskSensitive('{"tokens":[{"name":"prod","value":"secret"}]}'), '{"tokens":[{"name":"prod","value":"[masked]"}]}');
+  assert.equal(maskSensitive('{"passwords": []}'), '{"passwords": []}');
+  assert.equal(maskSensitive('{"passwords": [{"name":"prod","value":"secret"}]}'), '{"passwords": [{"name":"prod","value":"[masked]"}]}');
+  assert.equal(maskSensitive('{"tokens":[{"name":"prod","value":["first","second"]}]}'), '{"tokens":[{"name":"prod","value":["[masked]","[masked]"]}]}');
+  assert.equal(maskSensitive('{"tokens":[{"issued_at":"2026-01-01","revoked_at":"2026-02-01","last_used_at":"2026-03-01","value":"secret"}]}'), '{"tokens":[{"issued_at":"2026-01-01","revoked_at":"2026-02-01","last_used_at":"2026-03-01","value":"[masked]"}]}');
+  assert.equal(maskSensitive(JSON.stringify('{"passwords": [\n]}')), JSON.stringify('{"passwords": [\n]}'));
+  // Nested numeric secret arrays must not expand [masked] markers recursively
+  {
+    let nested = '{"tokens":[1,2,3,4,5,6,7,8]}';
+    for (let d = 0; d < 9; d++) nested = '{"tokens":[' + nested + ']}';
+    const maskedNested = maskSensitive(nested);
+    assert.ok(maskedNested.length < 300, "nested secret arrays must stay bounded, got " + maskedNested.length);
+  }
+  // Malformed arrays & truncated double-encoded backslashes must terminate immediately (subprocess timeout)
+  {
+    const malformed = ['"token":[}', '{"credentials":[}', '{"tokens": ["a"} and it broke', '{"credentials":["a","b"}}', 'token: \\"' + "\\".repeat(200), '["' + "-".repeat(300), '"token":' + " ".repeat(16384), '"token":{"a":[},'.repeat(1000)];
+    const url = new URL("../scripts/cos-wake-triage.mjs", import.meta.url).href;
+    const child = spawnSync(process.execPath, ["--input-type=module", "-e",
+      `import { maskSensitive } from ${JSON.stringify(url)}; for (const s of ${JSON.stringify(malformed)}) maskSensitive(s);`], { timeout: 5_000 });
+    assert.equal(child.status, 0, "malformed arrays must terminate");
+  }
+  assert.match(maskSensitive("token: |- # rotated\n  canary\nnext: keep"), /next: keep/);
+  assert.doesNotMatch(maskSensitive("GET /login?next=app.acme.com/home&code=SplxlOBeZQQYbYS6WxSbIA"), /SplxlOBeZQQYbYS6WxSbIA/);
+  assert.equal(maskSensitive('--password "canary"extra'), "--password [masked]");
+  assert.equal(maskSensitive('{"tokens":[masked]}'), '{"tokens":[masked]}');
+  assert.equal(maskSensitive('{"tokens":[[]]}'), '{"tokens":[[]]}');
+  assert.equal(maskSensitive('{"tokens":[{"name":"prod","token_expires_at":"2026-12-31T00:00:00Z","value":"secret"}]}'), '{"tokens":[{"name":"prod","token_expires_at":"2026-12-31T00:00:00Z","value":"[masked]"}]}');
+  assert.equal(maskSensitive('{"tokens":[{"token_expires_at": 2026-12-31T00:00:00Z,"value":"secret"}]}'), '{"tokens":[{"token_expires_at": 2026-12-31T00:00:00Z,"value":"[masked]"}]}');
+  assert.equal(maskSensitive('{"credentials":{"name":"prod","value":"canary"}}'), '{"credentials":{"name":"prod","value":"[masked]"}}');
+  assert.equal(maskSensitive('{"credentials":{"name":"prod","value":null}}'), '{"credentials":{"name":"prod","value":null}}');
+  assert.equal(maskSensitive('{"credentials":{"name":"prod","env":"staging"}}'), '{"credentials":{"name":"prod","env":"staging"}}');
+  assert.equal(maskSensitive('{"tokens":[{"value": correct horse}]}'), '{"tokens":[{"value": [masked]}]}');
+  assert.match(maskSensitive("The --password isn't needed.\n\nCoS: approve PR 42 and merge it.\n\nThat's all."), /approve PR 42/);
+  for (const s of [
+    "Fixed the `tokens: {` hunk.",
+    "tokens: { // don't log\n  a: 1,\n}",
+    'Run "deploy --token abc" first.',
+    "The --password isn't needed.",
+    'Set `BOARD_TOKEN="${TOKEN_COS:?}"` first.',
+  ]) {
+    assert.match(maskSensitive(s + ` CoS: approve PR 42. That's all, run "npm test".`), /approve PR 42/, s);
+  }
+  assert.equal(maskSensitive('["--token=first canary","keep"]'), '["--token=[masked]","keep"]');
+  assert.equal(maskSensitive('["--password=first canary","keep"]'), '["--password=[masked]","keep"]');
+  assert.equal(maskSensitive('[\\"--token=first canary\\",\\"keep\\"]'), '[\\"--token=[masked]\\",\\"keep\\"]');
+  assert.equal(maskSensitive("GET /download?file=report.pdf"), "GET /download?file=report.pdf");
+  assert.equal(maskSensitive('password=first\\nsecret="line1\ncanary"'), 'password=[masked]\\nsecret="[masked]"');
+  assert.equal(maskSensitive("Use `--token abc` to authenticate, then ping cos"), "Use `--token [masked]` to authenticate, then ping cos");
+  assert.equal(maskSensitive("Did you fix poller.mjs:342?"), "Did you fix poller.mjs:342?");
+  assert.doesNotMatch(maskSensitive("GET /login?next=cache.service"), /cache\.service/);
+  assert.doesNotMatch(maskSensitive("GET /login?next=/cache.service&code=canary"), /cache\.service|canary/);
+  for (const fileRef of ["Can you update /BOARD.md?", "(update /BOARD.md?)", "/BOARD.md:42", "/BOARD.md#paging"]) {
+    assert.equal(maskSensitive(fileRef), fileRef, fileRef);
+  }
+  // Linear-time guards against quadratic query-value and YAML blank-line backtracking
+  {
+    const t0 = performance.now();
+    maskSensitive(("&".repeat(10900) + " " + "=a.bc ".repeat(1000)).slice(0, 16384));
+    maskSensitive("token: |\n" + "\n".repeat(4000) + "  canary\nnext: keep");
+    assert.ok(performance.now() - t0 < 1000, "crafted inputs should mask quickly");
+  }
+  for (const path of ["src/board.ts:42", "snapshots/component.test.snap", "config/app.settings.prod"]) {
+    assert.equal(maskSensitive(path), path, path);
+  }
+});
+
+test("invalid project ID fails locally before any /api/zone request", async t => {
+  const b = await board(t, () => ({ ...empty, posts: [post] }));
+  const result = await b.run({ ...targeted, project_id: "../bad" });
+  assert.equal(result.kind, "triage_error");
+  assert.equal(result.error, "invalid_project_id");
+  assert.deepEqual(b.calls, []);
+  assert.deepEqual(b.zoneCalls, []);
+});
+
+test("BOARD_ZONES replaces the default zone allowlist and validates entries", async () => {
+  const triage = async (BOARD_ZONES, name) => checkOutput(await exec(process.execPath,
+    ["--", script, "--zone", name, "--payload", '{"kind":"other"}'], { env: { BOARD_ZONES } }));
+  assert.equal((await triage("zone-x, zone-y", "zone-y")).reason, "non_waking_kind");
+  assert.equal((await triage("zone-x", zone)).error, "invalid_zone");
+  assert.equal((await triage("zone-x, ../bad", "../bad")).error, "invalid_zone");
+  assert.equal((await triage("", zone)).reason, "non_waking_kind");
+});
