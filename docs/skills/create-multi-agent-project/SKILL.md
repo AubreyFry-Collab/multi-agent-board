@@ -46,6 +46,8 @@ Run once to create the repository, register the project, push the configured boa
   --spawn-cursor --cursor-agents-file "$CURSOR_AGENTS_FILE"
 ```
 
+Agents start with the saved `seat_defaults` from `private/config.json`, or their account's own settings when nothing is saved. If the owner asks for another model, effort level or permission mode, add the options from [Model, effort and permission mode](../../../SETUP.md#model-effort-and-permission-mode) to the command that launches the seats. Don't choose these for the owner.
+
 ### Split hosts
 
 On the orchestrator, register and push without any spawn flags. This example onboards an existing repository. Omit `--existing-repo` for a new one.
