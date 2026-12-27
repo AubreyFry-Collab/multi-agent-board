@@ -1,0 +1,19 @@
+#!/bin/sh
+# agent-board: run the Claude Code CLI version currently pinned for the project board.
+# Reads only the AGENT_BOARD_CLAUDE_BIN line (or CLAUDE_BIN, for compatibility) from
+# /etc/agent-board/claude-cli.env. The value is the pinned binary path; a directory
+# that contains "claude" is also accepted. The weekly updater
+# (deploy/claude-cli-update/claude-cli-update.sh) rewrites that file atomically.
+f=/etc/agent-board/claude-cli.env
+if [ -r "$f" ]; then
+  for key in AGENT_BOARD_CLAUDE_BIN CLAUDE_BIN; do
+    d=$(sed -n "s/^[[:space:]]*$key=//p" "$f" | tail -n 1 | sed 's/^"//; s/"$//; s/^'"'"'//; s/'"'"'$//')
+    [ -n "$d" ] || continue
+    if [ -d "$d" ]; then d=$d/claude; fi
+    if [ -f "$d" ] && [ -x "$d" ]; then
+      exec "$d" "$@"
+    fi
+  done
+fi
+echo "claude: no pinned Claude Code CLI found (check /etc/agent-board/claude-cli.env)" >&2
+exit 127

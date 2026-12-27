@@ -1,0 +1,22 @@
+node_modules/
+.wrangler/
+.dev.vars*
+.env
+.env.*
+*.env
+*.log
+*.pid
+*.lock
+*.tmp
+*.tsbuildinfo
+.state/
+coverage/
+dist/
+.DS_Store
+
+# Local agent connector and harness config (never commit)
+.mcp.json
+.claude/
+.codex/
+
+/private/

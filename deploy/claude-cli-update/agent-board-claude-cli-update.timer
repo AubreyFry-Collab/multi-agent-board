@@ -1,0 +1,10 @@
+[Unit]
+Description=Weekly verified Claude Code CLI update (Sunday 02:45 UTC, before the Codex update)
+
+[Timer]
+OnCalendar=Sun *-*-* 02:45:00 UTC
+Persistent=true
+Unit=agent-board-claude-cli-update.service
+
+[Install]
+WantedBy=timers.target

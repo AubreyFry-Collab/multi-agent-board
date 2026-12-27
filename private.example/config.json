@@ -1,0 +1,20 @@
+{
+  "config_dir": "/home/example/.config/agent-board",
+  "zones": {
+    "zone-a": {},
+    "zone-b": { "github_token_env": "EXAMPLE_ZONE_GITHUB_TOKEN" }
+  },
+  "accounts": [
+    {
+      "owners": ["example-org", "example-user"],
+      "name": "Example User",
+      "email": "user@example.com",
+      "github_token_env": "EXAMPLE_ACCOUNT_GITHUB_TOKEN",
+      "collaborator": "example-helper"
+    }
+  ],
+  "default_identity": {
+    "name": "Example Default",
+    "email": "default@example.com"
+  }
+}

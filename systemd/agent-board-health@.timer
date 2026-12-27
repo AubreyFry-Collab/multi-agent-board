@@ -1,0 +1,11 @@
+[Unit]
+Description=Check project board health every minute for %i
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=1min
+AccuracySec=5s
+Unit=agent-board-health@%i.service
+
+[Install]
+WantedBy=timers.target
