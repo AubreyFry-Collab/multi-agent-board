@@ -44,7 +44,6 @@ def parse_args(argv):
     source.add_argument("--prompt", help="initial prompt")
     source.add_argument("--prompt-file", help="read the initial prompt from this file")
     parser.add_argument("--model", help="model passed to Codex as --model")
-    parser.add_argument("--effort", help="reasoning effort passed as model_reasoning_effort")
     parser.add_argument("--codex-bin", default="codex", help="Codex executable (default: codex)")
     parser.add_argument("--timeout", type=float, default=180,
                         help="seconds to wait for the first turn to finish (default: 180)")
@@ -52,8 +51,6 @@ def parse_args(argv):
     args = parser.parse_args(argv)
     if args.timeout <= 0:
         parser.error("--timeout must be positive")
-    if args.effort is not None and not re.fullmatch(r"[a-z]+", args.effort):
-        parser.error("--effort must be lowercase letters")
     if args.prompt is not None:
         prompt = args.prompt
     elif args.prompt_file is not None:
@@ -197,8 +194,6 @@ def spawn(args):
         command += ["--env", args.env]
     if args.model:
         command += ["--model", args.model]
-    if args.effort:
-        command += ["-c", 'model_reasoning_effort="' + args.effort + '"']
     command += ["--", args.prompt]
 
     env = dict(os.environ)

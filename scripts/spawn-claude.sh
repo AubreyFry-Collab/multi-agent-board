@@ -3,23 +3,43 @@ set -euo pipefail
 umask 077
 
 usage() {
-  echo 'Usage: spawn-claude.sh --account 1|2 --repo PATH --prompt TEXT [--log PATH]' >&2
+  echo 'Usage: spawn-claude.sh --account 1|2 --repo PATH --prompt TEXT [--model MODEL] [--effort low|medium|high|xhigh|max] [--permission-mode acceptEdits|auto|plan] [--log PATH]' >&2
   exit 2
 }
 
-account='' repo='' prompt='' log=''
+account='' repo='' prompt='' log='' model='' effort='' mode='' check=false
 while (( $# )); do
+  # Check the options below and exit without launching anything.
+  if [[ $1 == --check ]]; then check=true; shift; continue; fi
   (( $# >= 2 )) || usage
   case $1 in
     --account) account=$2 ;;
     --repo) repo=$2 ;;
     --prompt) prompt=$2 ;;
     --log) log=$2 ;;
+    --model)
+      [[ $2 =~ ^[a-zA-Z0-9][^[:space:]]*$ ]] || usage
+      model=$2 ;;
+    --effort)
+      [[ $2 =~ ^(low|medium|high|xhigh|max)$ ]] || usage
+      effort=$2 ;;
+    --permission-mode)
+      # The modes that cloud sessions support.
+      [[ $2 =~ ^(acceptEdits|auto|plan)$ ]] || usage
+      mode=$2 ;;
     *) usage ;;
   esac
   shift 2
 done
+[[ $check == false ]] || exit 0
 [[ -d $repo && -n $prompt ]] || usage
+options=()
+[[ -z $model ]] || options+=(--model "$model")
+[[ -z $effort ]] || options+=(--effort "$effort")
+[[ -z $mode ]] || options+=(--permission-mode "$mode")
+if [[ $mode == plan ]]; then
+  echo 'Warning: in plan mode the session stops and waits for someone to approve its plan' >&2
+fi
 case $account in
   1) export CLAUDE_CONFIG_DIR=${CLAUDE_CONFIG_DIR_ACCT1:?Set CLAUDE_CONFIG_DIR_ACCT1} ;;
   2) export CLAUDE_CONFIG_DIR=${CLAUDE_CONFIG_DIR_ACCT2:?Set CLAUDE_CONFIG_DIR_ACCT2} ;;
@@ -46,10 +66,10 @@ record() {
 record starting
 # Use separate argv entries. Never evaluate prompt text as shell syntax.
 mux new-session -d -s create -x 220 -y 60 -c "$repo" -- bash -c '
-  TERM=xterm-256color claude --cloud "$1"
+  TERM=xterm-256color claude "$@"
   printf "\nCLI_EXIT=%d\n" "$?"
   sleep 20
-' bash "$prompt"
+' bash "${options[@]}" --cloud "$prompt"
 for (( attempt=0; attempt<60; attempt++ )); do
   sleep 2
   pane=$(mux capture-pane -p -t create -J -S -300 2>/dev/null) || break

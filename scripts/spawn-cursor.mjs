@@ -54,8 +54,16 @@ async function main() {
   const { values } = parseArgs({ options: {
     project: { type: "string" }, "repo-url": { type: "string" }, prompt: { type: "string" },
     "record-file": { type: "string" }, "agent-id": { type: "string" },
+    model: { type: "string" }, param: { type: "string", multiple: true, default: [] }, check: { type: "boolean" },
   } });
-  const { project, prompt } = values;
+  const { project, prompt, model, param } = values;
+  if (model !== undefined && !/^[a-zA-Z0-9]\S*$/.test(model)) return fail("invalid_model");
+  // Split at the first equals sign. Each parameter belongs to the chosen model.
+  const params = param.map(text => /^(?<id>[^\s=]+)=(?<value>\S+)$/.exec(text)?.groups);
+  if (params.includes(undefined) || new Set(params.map(({ id }) => id)).size < params.length) return fail("invalid_param");
+  if (params.length && model === undefined) return fail("param_without_model");
+  // Check the options above and exit without creating anything.
+  if (values.check) return;
   const file = values["record-file"] ?? process.env.CURSOR_AGENTS_FILE;
   const agentId = values["agent-id"] ?? `bc-${randomUUID()}`;
   const url = new URL(values["repo-url"]);
@@ -69,6 +77,7 @@ async function main() {
   try {
     response = await postCursor("/v1/agents", {
       agentId, prompt: { text: prompt }, repos: [{ url: values["repo-url"] }],
+      ...(model !== undefined && { model: { id: model, ...(params.length && { params }) } }),
     }, { env: process.env });
   } catch {
     return fail("cursor_create_failed");

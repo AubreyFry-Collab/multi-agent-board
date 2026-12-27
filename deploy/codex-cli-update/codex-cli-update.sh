@@ -146,7 +146,10 @@ stage_candidate() {
 scratch_run() {
     local phase=$1
     shift
-    (cd "$work" && env -i PATH="$PATH" LANG=C.UTF-8 \
+    (
+        # Login status can report success on stderr. Keep version and ping stdout-only.
+        if [[ $phase == auth ]]; then exec 2>&1; fi
+        cd "$work" && env -i PATH="$PATH" LANG=C.UTF-8 \
         "${SYSTEMD_RUN:-systemd-run}" --scope --quiet --collect --expand-environment=no \
         --unit="codex-cli-scratch-$run_id-$phase.scope" --property=RuntimeMaxSec=180 \
         runuser -u "$scratch_user" -- env -i HOME="$scratch_home" CODEX_HOME="$scratch" \
@@ -159,7 +162,7 @@ scratch_tests() {
     scratch_run version "$bin" --version || fail 4 'staged version check failed'
     grep -Eq "(^|[[:space:]])${cand_ver//./\\.}([[:space:]]|$)" "$work/version.out" || fail 4 'staged version mismatch'
     scratch_run auth "$bin" login status || fail 4 'scratch login status failed'
-    grep -q 'Logged in' "$work/auth.out" || fail 4 'scratch login is not signed in'
+    grep -Eq '^Logged in([[:space:]]|$)' "$work/auth.out" || fail 4 'scratch login is not signed in'
     scratch_run ping timeout -k 5 60 "$bin" exec --skip-git-repo-check 'Reply with exactly PONG' || fail 4 'scratch ping failed'
     grep -Eq '^[[:space:]]*PONG[[:space:]]*$' "$work/ping.out" || fail 4 'scratch ping did not answer PONG'
 }

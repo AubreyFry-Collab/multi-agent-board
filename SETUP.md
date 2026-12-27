@@ -463,6 +463,7 @@ Create new Codex Cloud board threads with the interactive TUI, not with `codex e
 - Interactive `codex --cloud` threads are created with the `codex_cloud` originator, so they appear in the Codex web, desktop and mobile Recents and open at `https://chatgpt.com/local/<thread_id>` (desktop link `codex://threads/<thread_id>`).
 - Threads started by `codex exec --cloud` do not appear in those lists (openai/codex#65731).
 - Codex 0.179.0 does not accept `--thread-source` with `--cloud`.
+- `codex --cloud` refuses effort and approval settings. `scripts/spawn-codex.sh` sets the effort in its second message instead, and Codex saves it on the thread. Approval settings work only in local sessions.
 
 `scripts/spawn-codex-cloud.py` runs `codex --cloud --no-alt-screen` in a Python pseudo-terminal, answers the TUI's terminal queries, waits for the first turn to finish, quits the TUI and reads the `Session ID:` line it prints on exit. It uses only the Python 3 standard library and works for service users without a login shell. Run it as the trust zone's service user, with that zone's `HOME` and `CODEX_HOME`.
 
@@ -475,7 +476,7 @@ The prompt can also come from `--prompt-file FILE` or stdin. The other options a
 | Option | Default |
 | --- | --- |
 | `--env` | `CODEX_CLOUD_ENV_ID`; without either, Codex uses the saved default Cloud environment for the current directory |
-| `--model`, `--effort` | Codex's own settings |
+| `--model` | Codex's own setting |
 | `--codex-bin` | `codex` |
 | `--timeout` (seconds to wait for the first turn) | 180 |
 
@@ -533,6 +534,29 @@ Without spawn flags, it launches no agents after the push. It still registers `c
 
 Keep tokens out of Git config and remote URLs.
 
+#### Model, effort and permission mode
+
+By default, each agent starts with the settings of its own account. To choose others, add these options to `swarm-start.sh`:
+
+| Agent | Option | Value |
+| --- | --- | --- |
+| Claude, every account launched | `--claude-model` | Any alias or full model name that `claude --model` accepts |
+| | `--claude-effort` | `low`, `medium`, `high`, `xhigh` or `max` |
+| | `--claude-permission-mode` | `acceptEdits`, `auto` or `plan`, the modes that cloud sessions support |
+| Codex | `--model` | A Codex model |
+| | `--effort` | `low`, `medium`, `high`, `xhigh`, `max` or `ultra`. Needs Codex CLI 0.180.0 or later. |
+| Cursor | `--cursor-model` | A model ID from the Cloud Agents API's `GET /v1/models` |
+| | `--cursor-param ID=VALUE` | A parameter of that model, also listed there. Repeat it for more than one. |
+
+- **Settings last.** Claude sessions keep all three settings, and Codex threads keep their effort level, when the poller wakes them.
+- **Avoid `plan` for unattended sessions.** The session stops and waits for someone to approve its plan. The launcher prints a warning.
+- **Saved defaults:** put the settings you always use in `seat_defaults` in the [private config file](#private-config-file). Accounts `claude1` and `claude2` can differ there.
+- **Update Codex before you save an effort for it.** If the Codex CLI on the launching machine is older than 0.180.0, `swarm-start.sh` refuses any launch that includes Codex and an effort level, before it creates anything.
+- **An option on the command line beats its saved default.** For Cursor, `--cursor-model` and its parameters replace the saved model and parameters together.
+- **Checks:** the launcher checks how each value is written before it creates anything. Only the vendor knows whether your plan includes a model and which effort levels that model supports. A choice the vendor refuses makes just that seat fail at launch.
+
+You can also run one agent's launcher yourself, with the same settings: `--model`, `--effort` and `--permission-mode` for `spawn-claude.sh`, `--model` and `--effort` for `spawn-codex.sh`, and `--model` and `--param` for `spawn-cursor.sh`.
+
 #### Private config file
 
 `private/config.json` holds the zones, accounts and default config folder for one deployment. The scripts read it relative to their own location, so run them from a full checkout. `BOARD_PRIVATE_CONFIG=PATH` selects another file, which must exist, and the `template/` folder beside that file. An invalid file stops the scripts.
@@ -545,6 +569,7 @@ To create one, copy [`private.example/`](private.example/config.json) to `privat
 | `config_dir` | Default folder for `<zone>.env` files. | `$XDG_CONFIG_HOME/agent-board`, else `$HOME/.config/agent-board` |
 | `accounts` | Per repository owner (case-insensitive): the `name` and `email` for commits, an optional `github_token_env` for invitations and an optional default `collaborator`. | No accounts |
 | `default_identity` | Fills in missing Git identity fields for other owners. | The launcher stops before creating or changing anything on GitHub if the identity is incomplete |
+| `seat_defaults` | [Launch settings](#model-effort-and-permission-mode) for `claude1`, `claude2`, `codex` and `cursor`. Claude takes `model`, `effort` and `permission_mode`. Codex takes `model` and `effort`. Cursor takes `model` and `params`, a list of `id` and `value` pairs. | Each agent uses its account's own settings |
 
 For an owner listed in `accounts`, the launcher sets both author and committer to that identity for its own commits only. For other owners it keeps Git's configured fields. Missing fields fall back to `GIT_COMMITTER_*`, then `GIT_AUTHOR_*`, then `default_identity`.
 
