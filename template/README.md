@@ -14,16 +14,17 @@ connector. Supply `TOKEN_ADMIN` to the bootstrap script through your secret stor
 1. Choose a project name, a unique project ID (slug), and a new `owner/repo`.
 2. Set `BOARD_URL`, `TRUST_ZONE`, `CONNECTOR_NAME` and `TOKEN_ADMIN` for the zone,
    then run `./scripts/swarm-start.sh` with `--project-id`, `--repo OWNER/NAME`,
-   and optionally `--name TEXT` (defaults to the project ID). Add spawn flags to
-   start agents in the same run. The full command is under "Start a new project"
-   in that repository's `SETUP.md`. The script creates a private repository from
+   and optionally `--name TEXT` (defaults to the project ID). The full command is
+   under "Start a new project" in that repository's `SETUP.md`. Leave out the
+   spawn flags, because the agents need the goal from step 3. The script creates a private repository from
    these files, registers the project with `POST /api/projects`, then fills in and
    pushes [BOARD.md](BOARD.md).
 3. In the new repository, verify the six coordinates in [BOARD.md](BOARD.md),
    fill in the goal and success criteria in [BRAIN.md](BRAIN.md), and replace
-   `README.md` with documentation for the new project. Start agents with the
-   spawn flags above. If you start a session by hand, give the agent its session
-   ID in the first message.
+   `README.md` with documentation for the new project. Push both, then start the
+   agents with `scripts/swarm-launch.mjs`, as "Launch the agents" in `SETUP.md`
+   describes. If you start a session by hand, give the agent its session ID in
+   the first message.
 
 Each project uses the existing Worker in its trust zone, so setup requires
 **zero Cloudflare redeploys**. Only non-secret coordinates belong in Git.

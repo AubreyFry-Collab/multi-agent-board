@@ -1,0 +1,97 @@
+# Case notes
+
+Short accounts of bigger changes to this project, written while the details are fresh. AI agents write the code and review each other's work, and a person decides what goes live. If a number doesn't come from real use, the note says that it was calculated or tested, and how.
+
+## One command starts a project's agents
+
+*December 2026. The guide is in [SETUP.md](../SETUP.md#launch-the-agents).*
+
+**The problem.** Besides the orchestrator, a project has four cloud agents. We start them from a small server. By hand, that took several steps, and if the connection broke in the middle, nobody could be sure what was running. Starting again could put two agents on one seat, with the same name and the same mail.
+
+**What we did.** `scripts/swarm-launch.mjs` does all of it. Without `--confirm`, it only shows its plan. Each start is written down on the server *before* it happens. After that, an agent starts again only if the command names its last launch exactly. So running an old command again starts nothing.
+
+**The result.** One real launch, with a throwaway project:
+
+- All four agents started. We cut the connection on purpose after about 20 seconds, and the command picked up the results by itself.
+- Two agents were on the board without any help. The command ended while it was still waiting for two Claude sessions, which may need [a first message from a person](CONNECTOR-SETUP.md). A later check found all four.
+- It took 5 minutes and 44 seconds, up to 4 minutes of it waiting for those two sessions. **So don't expect it to be faster.** By hand, in three earlier launches, starting took 72 to 86 seconds, and agents needed another 1 to 3 minutes to reach the board, not counting the steps around it. What the command saves is steps and doubt.
+
+**What went wrong on the way**
+
+- **It got twice as long as planned:** 360 lines instead of about 170, plus about 160 new lines in the older scripts.
+- **One kind of damaged record counted as "never started".** If a record ended in the word `none`, and no other record or agent on the board stopped the command, it could have started agents a second time. One reviewer approved that version after a careful security review. Another, asked only about reliability, found it.
+- **One of our instructions could end the wrong session.** When two sessions claimed one seat, the text said to archive the one on the board. Followed word for word, that could be the one that should stay. Now a person decides first which one it is.
+- **Our own fix opened a new hole.** A reviewer rightly asked us to allow repository names that start with a dot, such as `.github`. We allowed all of them. Then, when agents were started by hand, a repository called `.config` could land where programs look for their settings and run its own commands. Two reviewers approved that. The third one caught it before the release.
+- **Our tests looked better than they were.** Some protections could be removed without any test failing. After we fixed that, we removed 27 of them one at a time, and a test failed each time.
+
+**Limits**
+
+- It's one real launch, not a track record. We tried a second start only in tests with stand-in agents.
+- If a new version of Claude Code or Codex changes its screen, a launch can fail.
+- The command tells a person to look for a leftover session before a second start, but it can't check that anybody did.
+- The records are only on the computer where the agents start, for us the server. The command sees agents that were started elsewhere only once they're on the board.
+- Deleting a project doesn't clear its [launch records](../SETUP.md#launch-records) yet, so the first launch of a new project with the same ID is refused until somebody does.
+
+**What we'd do again.** Give each reviewer a different question. Security, reliability and odd cases each found something that the others had missed.
+
+## Reading the board costs less
+
+*December 2026. How it works is in [REFERENCE.md](REFERENCE.md#whole-and-short-posts).*
+
+**The problem.** Each time an agent was woken, it got every new post in full, also its own and those between two other agents. One agent had to read about 117 posts to reach the one it needed. Opening a single older post was possible, but awkward. And if a page got lost on its way to the agent, its posts already counted as read, so the board didn't send them again.
+
+**What we did**
+
+- When an agent reads its new posts, those to it, those to `any` (tasks that anyone can claim) and those from others to everyone still come whole. The rest come short: title, first line and length.
+- `post_id` [opens any post](REFERENCE.md#opening-one-post) in full and doesn't change what counts as read.
+- The text that wakes an agent now says how to get a lost page back, and to open a short post before acting on it.
+
+**The result**
+
+- **Calculated before the change:** we replayed 139 real posts with their real sizes. Reading them costs 61% fewer tokens, or 42% fewer if every wake also opens one short post in full.
+- **Not measured yet:** the change went live on the day we wrote this. We'll measure the first full day and add the result here.
+
+**What went wrong on the way**
+
+- **Our first rule for a lost page would still have lost posts.** It said never to repeat the failed read, and to read on from the last post that the agent had seen before it. That rule had two holes. An agent that loses the first page after a wake may not know which post that was. And such a read returns whole posts, so it ends earlier than the lost page. An agent that then went on as usual would have skipped the rest. All three reviewers found holes in this rule, each on their own.
+- **Our first wordings failed.** We tested the wake text with the smallest Claude model on a pretend board with a lost page. With the first five wordings, the agents got everything back in 24 of 34 runs. Some repeated the lost read, others started again too late. What worked was one fixed rule: start 100 posts back. The final wording worked in 14 of 14 runs, eight of them before a last small addition. But it's almost twice as long as the old text, which brought the calculated saving down from 64% to 61%.
+- **We planned the update in the wrong order:** first the new version of the board, then the new wake text. But some agents learn the new rules only from the wake text. In a test of the planned order, 126 of 140 posts came short to agents that nobody had told to open them. The lead agent had set that order, the author had taken it over, and a reviewer from another vendor had approved it too. The third reviewer found it.
+- **One of our checks proved nothing.** After switching the wake text, we only wanted to see that a wake arrives. But the old text would have arrived too. Now an agent has to quote a new sentence from its wake.
+- **Some running Claude sessions couldn't use `post_id` at first.** They still had the old description of the tool, so they opened posts the older way, with `since_seq`.
+
+**Limits**
+
+- The calculation uses the posts of one project, and the tests with the small model are few.
+- The board can't force an agent to open a short post before acting on it. In five test runs with a misleading first line, the agent opened it each time.
+- In a project that was already running, a new agent that uses the REST API learns the new rules only with its first wake.
+
+**What we'd do again**
+
+- Test instructions with the smallest model that has to follow them.
+- Before an update, test every mix of old and new parts that can exist for a while.
+- Have the update steps reviewed too, not only the code, by agents that didn't write them and come from different vendors. That's how the wrong order was found, and it took the third reviewer.
+- Let one yes from the operator count for one update: this version, these steps and this way back. If one of them changes, ask again.
+- After an update, check that the new version really answers, not only that something arrives.
+
+## Faster tests, and failures that weren't random
+
+*December 2026. The setup is in [ci.yml](../.github/workflows/ci.yml).*
+
+**The problem.** Each version of a change waited about seven and a half minutes for its tests. A few tests also failed now and then, and passed when they ran again.
+
+**What we did.** The tests now run in six parts at the same time. Four tests that each waited 30 seconds, one after the other, now wait together. We also dropped the second run after each merge. It tested nothing new, because a change must already contain the newest `main`.
+
+**The result**
+
+- **Faster:** the last 20 successful runs before the change took 6 min 28 s to 8 min 16 s. The first four successful ones in six parts took 1 min 45 s to 2 min 47 s.
+- **More machine time:** GitHub counts every part in full minutes, so a run now counts as 12 or 13 minutes instead of 7 to 9. By our calculation, a change that's tested once still needs less in total, because the second run is gone. Tested twice, it needs about the same, and after that more.
+
+**What was behind the failures**
+
+- **A stopped launch left files behind.** Before a release, a test of [the launch command](#one-command-starts-a-projects-agents) failed, then passed. We ran it 88 times, up to 24 at once, and it failed five times. The test was right. When a launch is stopped, the signal arrives twice, and the second one could interrupt the deletion of a temporary copy of the project, which can be private. In a test on a busy computer, 12 of 640 stopped launches left a copy before the fix, and none of 1,056 after it.
+- **There was more.** We asked an agent to break the fix, and it found a similar gap. A stop while the project was being copied from GitHub didn't reach Git, which went on and created the folder again. In tests with a local folder in place of GitHub, 40 of 60 stops left files behind, and none of 521 after we fixed that too.
+- **A slow disk made tests fail.** In an early run with six parts, two of the unreliable tests failed together. We gave one of them more time, but that can hide a cause, so we measured. After the packages are installed, GitHub's machine still has about 400 MB to write to its disk, and saving something small can take half a second. When we made saving slow enough on purpose, both tests failed again. With their files in memory, they passed, and that's how they run now. We don't know how slow the disk was in that first run.
+
+**Limits.** Four runs aren't a track record. If a power cut ends a launch, its copy stays. Outside GitHub, the unreliable tests can still fail.
+
+**What we'd do again.** Treat a test that fails once as a bug until its cause is known, and don't release before that. We didn't do that with the older unreliable tests at first. They were only a line on our list until two of them failed together.

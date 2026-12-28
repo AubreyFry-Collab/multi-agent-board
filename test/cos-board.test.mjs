@@ -95,7 +95,7 @@ test("loadConfig uses the private config's folder and reports an unreadable priv
   assert.match(formatSafeError(new Error("private_config_invalid")), /private_config_invalid/);
 });
 
-test("parseArgs and buildRequest support all six CoS REST subcommands", () => {
+test("parseArgs and buildRequest support every CoS REST subcommand", () => {
   const origin = "https://board.example.invalid";
   const token = randomUUID();
   const ctx = {
@@ -109,6 +109,10 @@ test("parseArgs and buildRequest support all six CoS REST subcommands", () => {
   assert.equal(rProjects.url, `${origin}/api/projects`);
   assert.equal(rProjects.headers.authorization, `Bearer ${token}`);
 
+  const rZone = buildRequest(parseArgs(["--zone", "zone-b", "zone"]), ctx);
+  assert.equal(`${rZone.method} ${rZone.url}`, `GET ${origin}/api/zone`);
+  assert.throws(() => parseArgs(["zone", "extra"]), /unexpected_arguments/);
+
   // agents
   const rAgents = buildRequest(parseArgs(["agents", "sample"]), ctx);
   assert.equal(rAgents.method, "GET");
@@ -118,6 +122,8 @@ test("parseArgs and buildRequest support all six CoS REST subcommands", () => {
   const rRead = buildRequest(parseArgs(["read", "sample", "--since-seq", "42", "--limit", "10", "--no-ack"]), ctx);
   assert.equal(rRead.method, "GET");
   assert.equal(rRead.url, `${origin}/api/projects/sample/posts?since_seq=42&limit=10&ack=false`);
+  // The guides write ack=false, so that spelling works too.
+  assert.deepEqual(parseArgs(["read", "sample", "--ack=false"]), parseArgs(["read", "sample", "--no-ack"]));
 
   // post with --body-file and optional fields
   const rPost = buildRequest(parseArgs([
@@ -162,6 +168,38 @@ test("read sends max_bytes only when supplied and requires a positive integer", 
     assert.throws(() => parseArgs([...read, "--max-bytes", value]), /invalid_max_bytes/);
   }
   assert.deepEqual(JSON.parse(formatSafeError(new Error("invalid_max_bytes"))), { error: "invalid_max_bytes" });
+});
+
+test("read --post opens one whole post on every board version and never moves the cursor", async () => {
+  const env = { BOARD_URL: "https://board.example.invalid", TOKEN_COS: randomUUID() };
+  const open = async (posts, args = ["--post", "42"]) => {
+    const seen = { urls: [], out: [], err: [] };
+    seen.code = await runCli(["read", "sample", ...args], {
+      env, stdout: text => seen.out.push(JSON.parse(text)), stderr: text => seen.err.push(JSON.parse(text)),
+      fetchImpl: async url => {
+        seen.urls.push(url);
+        return Response.json({ posts, has_more: true, last_read_seq: 90, offers: [], offers_more: 0 });
+      },
+    });
+    return seen;
+  };
+  const post = { id: 42, body: "the whole text" };
+  const found = await open([post]);
+  // The query that older boards know, too.
+  assert.deepEqual(found.urls, [`${env.BOARD_URL}/api/projects/sample/posts?since_seq=41&limit=1&ack=false`]);
+  // has_more and the offers of this read would only mislead.
+  assert.deepEqual([found.code, found.out], [0, [{ posts: [post] }]]);
+  for (const posts of [[], [{ id: 43, body: "another post" }]]) {
+    const missing = await open(posts);
+    assert.deepEqual([missing.code, missing.out, missing.err], [1, [], [{ error: "post_not_found" }]]);
+  }
+  for (const [args, error] of [
+    [["--post", "0"], "invalid_post_id"], [["--post", "x"], "invalid_post_id"], [["--post"], "missing_value:--post"],
+    [["--post", "42", "--since-seq", "3"], "unexpected_arguments"], [["--no-ack", "--post", "42"], "unexpected_arguments"],
+  ]) {
+    const refused = await open([post], args);
+    assert.deepEqual([refused.urls, refused.err], [[], [{ error }]]);
+  }
 });
 
 test("formatSafeError and runCli never leak tokens or raw exception strings", async () => {

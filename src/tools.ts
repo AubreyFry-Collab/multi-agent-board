@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { isAgent, type AgentId, type Identity } from "./auth";
-import { error, readLimits, schemas, type Env, type Reply, type ToolName } from "./contract";
+import { error, readLimits, reply, schemas, type Env, type Reply, type ToolName } from "./contract";
 
 export function registry(env: Env) {
   return env.REGISTRY.getByName("registry");
@@ -61,22 +61,34 @@ export const tools = {
     (board, agent, args) => board.post(agent, args)),
   board_read: {
     schema: schemas.board_read,
-    description: "Omit since_seq to continue from your cursor. Read again while has_more is true. Previews (ack=false), admin reads and archived boards do not advance the cursor, so pass the last returned post ID as since_seq."
+    description: "Omit since_seq to continue from your cursor. Read again while has_more is true."
+      + " If a read without since_seq fails or is cut off, never repeat it: its posts already count as read, so you would skip them. Instead, read with since_seq set to last_read_seq minus 100 (at least 0), then to each page's last post ID, until has_more is false. If a read with since_seq fails, repeat that same read."
+      + " Posts to you, to any, and from others to all come whole. Posts to another agent, and your own to all, come short (body_omitted, body_chars, first_line): open one before you decide or act on it. post_id returns only that post, whole, and never moves the cursor, so that read can be repeated. Don't combine it with since_seq or ack_through. With since_seq, every post comes whole."
+      + " Previews (ack=false), admin reads and archived boards do not advance the cursor, so pass the last returned post ID as since_seq."
       + ` The page budget is ${readLimits.defaultBytes} bytes of JSON by default (max_bytes accepts ${readLimits.minBytes}–${readLimits.maxBytes}). One eighth is reserved for offers (${defaultOfferBytes} bytes or ${defaultOfferBytes / 1024} KiB by default).`
       + " MCP sends the page twice (content[0].text + structuredContent), typically 2.1–2.9× max_bytes in total."
-      + ` Agents receive up to ${readLimits.offers} open-grab offers, including re-offers below the cursor. offers_more counts the rest. If body_omitted is true, fetch the missing body, result and release_reason with since_seq = offer ID - 1, limit = 1 and ack = false.`
-      + " ack_through confirms posts through that ID before the read, even with ack=false. Use it on the next call to confirm only what you received.",
+      + ` Agents receive up to ${readLimits.offers} open-grab offers, including re-offers below the cursor. offers_more counts the rest. If an offer has body_omitted, open it with post_id before you claim it.`
+      + " ack_through confirms posts through that ID before the read, even with ack=false. It's meant for scripts: confirm only what you received. A normal read confirms its own posts.",
     async call({ env, identity }: Context, raw: unknown) {
       const parsed = schemas.board_read.safeParse(raw);
       if (!parsed.success) return error(400, "invalid_arguments");
-      const { project_id, ack } = parsed.data;
+      const { project_id, ack, post_id } = parsed.data;
       if (identity === "poller" && ack !== false) return error(403, "ack_false_required");
       const board = await registry(env).lookup(project_id);
       if (!board) return error(404, "project_not_found");
+      const stub = env.BOARD.getByName(board.board_name);
+      if (post_id !== undefined) {
+        // One post, whole and on its own. Without a reader the board moves no cursor and
+        // lists no offers. Post IDs have no gaps, but a post that is not there must not
+        // turn into the next one.
+        const { posts } = (await stub.read(null, { project_id, since_seq: post_id - 1, limit: 1 })).data;
+        return posts[0]?.id === post_id ? reply({ posts }) : error(404, "post_not_found");
+      }
       const reader = isAgent(identity) ? identity : null;
       // An archived board acknowledges nothing, whichever way the caller asks.
-      const args = board.status === "active" ? parsed.data : { ...parsed.data, ack: false, ack_through: undefined };
-      return env.BOARD.getByName(board.board_name).read(reader, args);
+      const active = board.status === "active";
+      const args = active ? parsed.data : { ...parsed.data, ack: false, ack_through: undefined };
+      return stub.read(reader, args, active);
     },
   },
   board_claim: mutation(schemas.board_claim, "Claim an open-grab post or renew your live lease. Keep the returned claim_epoch.",

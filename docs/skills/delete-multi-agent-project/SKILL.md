@@ -60,4 +60,4 @@ Ask the owner to reply with the actual values in one of these forms.
 
 1. Repeat the approved dry-run block with `--confirm` and the exact project ID added to the `swarm-delete.sh` command. Keep the same zone, project ID, parent directory and approved flags.
 2. If the DELETE response is lost, the helper checks the registry again before proceeding with any approved checkout removal. To verify the outcome in the same zone, run the block again with only `--project-id`. Expect exit code 1 with `Project not found`. Check the folder against the approved choice. If a step fails, report what changed and what remains. Never follow a failed verification with manual folder removal.
-3. Report the zone, project ID, board and folder outcomes to the owner. Mention any sessions still needing attention and remind the owner to check the zone's Cursor pin before reusing the ID.
+3. Report the zone, project ID, board and folder outcomes to the owner. Mention any sessions still needing attention. Remind the owner that [what's left of the project](../../../SETUP.md#launch-records) on the computer that started the agents has to be cleared before the ID is used again.

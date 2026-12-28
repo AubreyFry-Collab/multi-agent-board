@@ -4,7 +4,8 @@ set -euo pipefail
 export -n TOKEN_ADMIN TOKEN_COS CURSOR_API_KEY
 
 usage() {
-  echo 'Usage: swarm-start.sh --project-id SLUG --repo OWNER/NAME [--owner OWNER] [--existing-repo | --seats-only] [--name TEXT] [--directory PARENT] [--spawn-claude 1|2]... [--spawn-codex] [--spawn-cursor] [--cursor-agents-file PATH] [--collaborator LOGIN]' >&2
+  echo 'Usage: swarm-start.sh --project-id SLUG --repo OWNER/NAME [--owner OWNER] [--existing-repo | --seats-only] [--name TEXT] [--directory PARENT] [--spawn-claude 1|2]... [--spawn-codex] [--spawn-cursor] [--cursor-agents-file PATH] [--collaborator LOGIN] [--replace SEAT=LAST]...' >&2
+  echo 'With --seats-only: [--check] [--directory -, for a Git bundle on standard input]' >&2
   echo 'Claude: [--claude-model MODEL] [--claude-effort low|medium|high|xhigh|max] [--claude-permission-mode acceptEdits|auto|plan]' >&2
   echo 'Codex: [--env ENV_ID] [--model MODEL] [--effort low|medium|high|xhigh|max|ultra]' >&2
   echo 'Cursor: [--cursor-model ID [--cursor-param ID=VALUE]...]' >&2
@@ -15,12 +16,16 @@ fail() { echo "$1" >&2; exit 1; }
 scripts=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 root=${scripts%/*}
 project='' repo='' expected_owner='' existing_repo=false seats_only=false name='' parent=. codex=false collaborator=''
-claude=()
+claude=() check=false
+declare -A replace=()
+# How a launch record names a launch: its start time, its session ID or a checksum.
+launch_name='[a-zA-Z0-9][a-zA-Z0-9:_-]{0,199}'
 cursor=false cursor_agents_file=${CURSOR_AGENTS_FILE:-}
 claude_args=() codex_args=() cursor_args=() codex_env=${CODEX_CLOUD_ENV_ID:-}
 while (( $# )); do
   if [[ $1 == --existing-repo ]]; then existing_repo=true; shift; continue; fi
   if [[ $1 == --seats-only ]]; then seats_only=true; shift; continue; fi
+  if [[ $1 == --check ]]; then check=true; shift; continue; fi
   if [[ $1 == --spawn-codex ]]; then codex=true; shift; continue; fi
   if [[ $1 == --spawn-cursor ]]; then cursor=true; shift; continue; fi
   (( $# >= 2 )) || usage
@@ -35,6 +40,9 @@ while (( $# )); do
       # A repeated account would start two sessions for one seat.
       [[ $2 == 1 || $2 == 2 ]] && [[ " ${claude[*]} " != *" $2 "* ]] || usage
       claude+=("$2") ;;
+    --replace)
+      [[ $2 =~ ^(claude1|claude2|codex|cursor)=($launch_name)$ && ! -v replace[${BASH_REMATCH[1]}] ]] || usage
+      replace[${BASH_REMATCH[1]}]=${BASH_REMATCH[2]} ;;
     --cursor-agents-file) cursor_agents_file=$2 ;;
     --claude-model|--claude-effort|--claude-permission-mode) claude_args+=("--${1#--claude-}" "$2") ;;
     --env) codex_env=$2; codex_args+=("$1" "$2") ;;
@@ -45,12 +53,15 @@ while (( $# )); do
   shift 2
 done
 [[ $project =~ ^[a-z0-9][a-z0-9_-]{0,99}$ ]] || usage
-[[ $repo =~ ^[a-zA-Z0-9][a-zA-Z0-9-]*/[a-zA-Z0-9_][a-zA-Z0-9._-]*$ ]] || usage
+# The checkout gets the repository's name. One such as .config or .claude could land where programs look
+# for their settings, so only the two dot names that GitHub itself uses are accepted.
+[[ $repo =~ ^[a-zA-Z0-9][a-zA-Z0-9-]*/([a-zA-Z0-9_][a-zA-Z0-9._-]*|\.github(-private)?)$ && $repo != *.git ]] || usage
 owner=${repo%%/*}
 dir=${repo#*/}
 [[ -z $expected_owner || ${expected_owner,,} == "${owner,,}" ]] || fail 'The owner in --repo must match --owner'
 [[ $seats_only == false || $existing_repo == false ]] || fail 'Use either --seats-only or --existing-repo, not both'
-if [[ $seats_only == true && ${#claude[@]} == 0 && $codex == false && $cursor == false && -z ${TOKEN_COS:-} ]]; then
+[[ $seats_only == true || ( $check == false && $parent != - ) ]] || fail '--check and --directory - need --seats-only'
+if [[ $seats_only == true && $check == false && ${#claude[@]} == 0 && $codex == false && $cursor == false && -z ${TOKEN_COS:-} ]]; then
   fail 'Request at least one seat with --seats-only (--spawn-claude, --spawn-codex, --spawn-cursor or TOKEN_COS)'
 fi
 [[ ${#claude_args[@]} == 0 || ${#claude[@]} != 0 ]] || fail 'The --claude-* options need --spawn-claude'
@@ -96,6 +107,9 @@ seat_options() {
 seats=("${claude[@]/#/claude}")
 [[ $codex == false ]] || seats+=(codex)
 [[ $cursor == false ]] || seats+=(cursor)
+for seat in "${!replace[@]}"; do
+  [[ " ${seats[*]} " == *" $seat "* ]] || fail "--replace $seat needs the option that starts $seat"
+done
 for seat in "${seats[@]}"; do
   seat_options "$seat"
   (unset GH_TOKEN "${token_envs[@]}"; "$scripts/spawn-${seat%[12]}.sh" --check "${options[@]}") ||
@@ -114,8 +128,8 @@ type -P gh >/dev/null || gh=false
 if [[ $gh == false && $seats_only == false && $existing_repo == false ]]; then
   missing+=('gh (required to create a repository)')
 fi
-if [[ $seats_only == true && ( -e $parent/$dir || -L $parent/$dir ) ]]; then
-  : # An existing checkout needs no GitHub access.
+if [[ $seats_only == true && ( $parent == - || -e $parent/$dir || -L $parent/$dir ) ]]; then
+  : # An existing checkout or a bundle needs no GitHub access.
 elif [[ -n ${GH_TOKEN:-} ]]; then
   [[ $gh == true || ! $GH_TOKEN =~ [[:space:]] ]] || fail 'Invalid GH_TOKEN'
 elif [[ -n $zone_token_env && ( $gh == true || $seats_only == false ) ]]; then
@@ -132,17 +146,72 @@ fi
 if (( ${#claude[@]} )); then need claude; need tmux; fi
 for account in "${claude[@]}"; do
   config_dir=CLAUDE_CONFIG_DIR_ACCT$account
-  [[ -n ${!config_dir:-} ]] || missing+=("$config_dir")
+  [[ -d ${!config_dir:-} ]] || missing+=("$config_dir")
 done
 if [[ $codex == true ]]; then
   need codex; need python3
   # Without one, Codex picks its saved default environment, which can belong to another zone.
   [[ -n $codex_env ]] || missing+=("CODEX_CLOUD_ENV_ID or --env (the zone's Codex Cloud environment)")
 fi
-if [[ $cursor == true ]]; then need flock; fi
+if (( ${#seats[@]} )); then need flock; fi
 if (( ${#missing[@]} )); then
   printf -v list '%s, ' "${missing[@]}"
   fail "Missing requirements: ${list%, }"
+fi
+
+# Never start two sessions for one seat. Each seat has a launch record on this computer, outside the
+# project. It gets a line when a launch starts, and another with the session ID as soon as there is one.
+# A seat with a record starts only if --replace names its last line, which changes with every launch.
+launches=${HOME:?Set HOME}/.local/state/agent-board/launches/$TRUST_ZONE/$project
+launch_running=false
+if (( ${#seats[@]} )); then
+  # Without access to the folder, it would look as if there were no records.
+  folder=$launches
+  until [[ -e $folder ]]; do folder=$(dirname -- "$folder"); done
+  [[ -d $folder && -r $folder && -w $folder && -x $folder ]] || fail "Cannot write the launch records in $launches"
+fi
+if (( ${#seats[@]} )) && [[ $check == false ]]; then
+  { (umask 077; mkdir -p -- "$launches") && exec 9>>"$launches/lock"; } 2>/dev/null ||
+    fail "Cannot write the launch records in $launches"
+  # The seat launchers inherit the lock, so it's held until the last of them has ended.
+  flock --wait 10 9 || fail 'Another launch for this project is still running'
+elif (( ${#seats[@]} )) && [[ -e $launches/lock ]]; then
+  exec 9<"$launches/lock"
+  flock --nonblock --shared 9 || launch_running=true
+fi
+# Set $last to the last line of a seat's record, or to "none" if there is no record. $session is that
+# line if it's a session ID. The formats are those of src/sessions.mjs.
+read_record() {
+  local file=$launches/$1 lines id='[[:xdigit:]]{8}(-[[:xdigit:]]{4}){3}-[[:xdigit:]]{12}'
+  local start='[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z-[0-9a-f]{8}'
+  case $1 in
+    claude*) id='session_[a-zA-Z0-9_-]{1,192}' ;;
+    cursor) id=bc-$id ;;
+  esac
+  last=none session=
+  [[ -e $file || -L $file ]] || return 0
+  mapfile lines 2>/dev/null <"$file" || fail "Cannot read the launch record $file"
+  # A write that was cut off has no line break at the end.
+  if (( ${#lines[@]} )) && [[ ${lines[-1]} =~ ^($start|$id)$'\n'$ ]]; then
+    last=${BASH_REMATCH[1]}
+    [[ ! $last =~ ^$id$ ]] || session=$last
+  else
+    # Damaged. The checksum changes with every launch, so that an old --replace can't fit again.
+    last=$(cksum 2>/dev/null <"$file") || fail "Cannot read the launch record $file"
+    last=unknown-${last/ /-}
+  fi
+}
+seat_status=() blocked=()
+for seat in "${seats[@]}"; do
+  read_record "$seat"
+  seat_options "$seat"
+  seat_status+=("$seat $last ${options[*]}")
+  [[ $last == "${replace[$seat]:-none}" ]] || blocked+=("--replace $seat=$last")
+done
+if [[ $check == true ]]; then
+  exec 9<&-
+elif (( ${#blocked[@]} )); then
+  fail "Nothing was started, because of an earlier launch. Leave out the agents that are running. For each of the others, a person first has to check that no session is left. Then use: ${blocked[*]}"
 fi
 
 export BOARD_URL=${BOARD_URL%/} PROJECT_ID=$project PROJECT_NAME=${name:-$project} REPO_FULL_NAME=$repo
@@ -195,6 +264,25 @@ copy_doc() {
   cp -- "$source" "$1"
 }
 
+if [[ $parent == - ]]; then
+  # The project arrives as a Git bundle, and Git refuses an incomplete one. Only BOARD.md is unpacked,
+  # so that the project's own settings for Claude and other tools never reach this computer.
+  copy=
+  trap 'rm -rf -- "$copy"' EXIT
+  # timeout(1) sends a stop to this script and then to its whole process group. Without this, the
+  # second signal can end the deletion halfway.
+  trap 'trap "" TERM; rm -rf -- "$copy"; exit 143' TERM
+  # A stop can't come between creating the folder and knowing its name.
+  copy=$(trap '' TERM; mktemp -d)
+  # In its own folder, because the repository can have any name.
+  parent=$copy/project
+  { cat >"$copy/bundle" && git clone --no-checkout "$copy/bundle" "$parent/$dir" &&
+    git -C "$parent/$dir" sparse-checkout set --no-cone /BOARD.md && git -C "$parent/$dir" checkout &&
+    git -C "$parent/$dir" remote set-url origin "https://github.com/$repo.git"; } >/dev/null 2>&1 ||
+    fail 'The copy of the project is incomplete or damaged'
+  unpacked=$(shopt -s dotglob nullglob; cd -- "$parent/$dir" && printf '%s/' *)
+  [[ $unpacked == .git/ || $unpacked == .git/BOARD.md/ ]] || fail 'The copy of the project has unexpected files'
+fi
 cd -- "$parent"
 git_auth=(-c credential.helper=)
 if [[ $gh == true ]]; then
@@ -252,7 +340,7 @@ elif [[ $seats_only == false ]]; then
   fi
   [[ -n $git_name && -n $git_email ]] || fail 'Set git user.name and user.email before starting a project'
 fi
-[[ $created == true ]] || trap - EXIT
+[[ $existing_repo == false ]] || trap - EXIT
 
 if [[ $created == true ]]; then
   # Push the template before registering the project. If registration then fails,
@@ -412,21 +500,42 @@ if [[ $seats_only == false ]]; then
     fail "Board commit push failed. The project is registered, so push the commit in $PWD, then launch seats with --seats-only"
 fi
 
+if [[ $check == true ]]; then
+  # For swarm-launch.mjs: whether a launch is running, then each seat's last launch and settings.
+  printf '%s\n' "running=$launch_running" "${seat_status[@]}"
+  exit 0
+fi
+
 # The seat launchers never need GitHub credentials.
 unset GH_TOKEN "${token_envs[@]}"
 
 # Session IDs go to stdout. The summary goes to stderr.
 summary=() failed=()
 launch() {
-  local seat=$1 id
+  local seat=$1 file=$launches/$1 started problem=
   shift
-  if id=$("$@"); then
-    printf '%s\n' "$id"
-    summary+=("$seat: launched ($id)")
+  read_record "$seat"
+  read -r started </proc/sys/kernel/random/uuid
+  TZ=UTC printf -v started '%(%FT%TZ)T-%.8s' -1 "$started"
+  if [[ $last != "${replace[$seat]:-none}" ]]; then
+    problem='not started, because of another launch in the meantime'
+  # The start must be safely on disk before a session can exist, also if this computer stops now.
+  elif ! { (umask 077; printf '\n%s\n' "$started" >>"$file") && sync -- "$file" && sync -f -- "$file"; } 2>/dev/null; then
+    problem='not started, because its launch record cannot be saved'
   else
-    summary+=("$seat: failed")
-    failed+=("$seat")
+    # The launcher writes the session ID straight into the record.
+    "$@" >>"$file" || problem="but it's not certain that it got its session ID"
+    read_record "$seat"
+    if [[ -z $session ]]; then
+      problem='failed, and no session ID came back'
+    else
+      # Go on with the next seat, even if nobody reads this output anymore.
+      printf '%s\n' "$session" || :
+      problem=${problem:+started ($session), $problem}
+    fi
   fi
+  summary+=("$seat: ${problem:-launched ($last)}")
+  [[ -z $problem ]] || failed+=("$seat")
 }
 
 # Session titles come from the first message, so each one starts with the seat and the project.
@@ -486,7 +595,7 @@ if [[ $seats_only == false && ( ${#claude[@]} -lt 2 || $codex == false || $curso
   echo 'Onboarding is not finished: launch the seats not requested here with --seats-only on the host that has their CLIs' >&2
 fi
 if (( ${#failed[@]} )); then
-  fail "Failed: ${failed[*]}. A failed launcher may still have created a session, so check first. Then rerun with --seats-only for these seats only, because relaunching a live seat creates a duplicate session"
+  fail "Failed: ${failed[*]}. A failed launch may still have created a session, so a person has to check first. Then rerun with --seats-only for these seats only. It says which --replace option each one needs"
 fi
 # cos is optional during onboarding, but fail when it was the only seat requested.
 if [[ $seats_only == true && $cos_failed == true && ${#claude[@]} == 0 && $codex == false && $cursor == false ]]; then exit 1; fi

@@ -58,7 +58,8 @@ export const schemas = {
     limit: z.int().min(1).max(100).optional(), ack: z.boolean().optional(),
     max_bytes: z.int().min(readLimits.minBytes).max(readLimits.maxBytes).optional().meta({ default: readLimits.defaultBytes }),
     ack_through: post_id.optional(),
-  }),
+    post_id: post_id.optional(),
+  }).refine(args => args.post_id === undefined || (args.since_seq === undefined && args.ack_through === undefined)),
   board_claim: z.strictObject({
     project_id, post_id, lease_seconds: z.int().min(30).max(3600).optional(),
   }),

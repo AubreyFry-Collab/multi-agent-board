@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFile, spawnSync } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
   appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync,
@@ -7,6 +7,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { validCursorAgentId } from "../src/sessions.mjs";
 
@@ -17,7 +18,7 @@ function fixture(t) {
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const bin = join(dir, "bin");
   mkdirSync(bin);
-  for (const utility of ["bash", "tmux", "sleep", "dirname", "mkdir", "jq", "mktemp", "unlink", "rmdir", "python3", "flock"]) {
+  for (const utility of ["bash", "tmux", "sleep", "dirname", "mkdir", "jq", "mktemp", "rm", "python3", "flock", "cat", "sync", "cksum", "timeout"]) {
     const system = "/usr/bin/" + utility;
     const tmux = utility === "tmux" && !existsSync(system)
       ? process.env.PATH.split(":").filter(dir => dir.startsWith("/")).map(dir => join(dir, utility)).find(existsSync)
@@ -34,8 +35,12 @@ function fixture(t) {
     CURSOR_API_KEY: randomUUID(),
     THREAD: randomUUID(), EVENTS: join(dir, "events"),
   };
-  const stub = (name, script) => writeFileSync(join(bin, name),
-    "#!/usr/bin/bash\nset -eu\n[[ ! -v TOKEN_ADMIN && ! -v TOKEN_COS && ! -v CURSOR_API_KEY ]]\n" + script, { mode: 0o700 });
+  const stub = (name, script) => {
+    // Remove a link first. Writing through it would change the real program.
+    rmSync(join(bin, name), { force: true });
+    writeFileSync(join(bin, name),
+      "#!/usr/bin/bash\nset -eu\n[[ ! -v TOKEN_ADMIN && ! -v TOKEN_COS && ! -v CURSOR_API_KEY ]]\n" + script, { mode: 0o700 });
+  };
   const invoke = (script, ...args) => spawnSync(resolve("scripts", script + ".sh"), args, {
     cwd: dir, env, encoding: "utf8", input: "stdin must be closed", timeout: 12000,
   });
@@ -75,6 +80,60 @@ test("Claude creation uses an isolated tmux with the selected account and a lite
   ]);
   assert.equal(read("launcher.log"), "starting\ncreated\ndelivered\n");
   assert.deepEqual(readdirSync(dir).sort(), ["bin", "events", "launcher.log"]);
+});
+
+test("a tmux socket that disappears during the clean-up doesn't make a launch look failed", t => {
+  const { dir, stub, run } = fixture(t);
+  stub("claude", `[[ $1 != --cloud ]] || printf 'Created cloud session\\nView: mock:/code/session_mock123\\n'`);
+  // tmux can remove its own socket right before the launcher does.
+  for (const name of ["rm", "unlink"]) stub(name, `/usr/bin/rm -f "$HOME"/tmp.*/tmux; exec /usr/bin/${name} "$@"`);
+  assert.equal(run("spawn-claude", "--repo", dir, "--account", "1", "--prompt", "begin work"), "session_mock123\n");
+  assert.deepEqual(readdirSync(dir), ["bin"]);
+});
+
+test("a stop just when a Claude launch ends doesn't end its clean-up halfway", t => {
+  const { dir, stub, run } = fixture(t);
+  stub("claude", `[[ $1 != --cloud ]] || printf 'Created cloud session\\nView: mock:/code/session_mock123\\n'`);
+  stub("rm", `kill $PPID $$; exec /usr/bin/rm "$@"`);
+  assert.equal(run("spawn-claude", "--repo", dir, "--account", "1", "--prompt", "begin work"), "session_mock123\n");
+  assert.deepEqual(readdirSync(dir), ["bin"]);
+});
+
+// Stops a Claude launch the way timeout does, as soon as `file` exists.
+async function stopClaude({ dir, env }, file) {
+  const child = spawn("/usr/bin/timeout", ["60", resolve("scripts/spawn-claude.sh"), "--repo", dir, "--account", "1", "--prompt", "begin work"],
+    { cwd: dir, env, stdio: "ignore" });
+  const ended = new Promise(done => child.once("exit", done));
+  for (let i = 0; !existsSync(join(dir, file)); i++) {
+    assert.ok(i < 500, "waited too long");
+    await sleep(20);
+  }
+  child.kill("SIGTERM");
+  await ended;
+}
+
+test("a stop while tmux starts for a Claude launch leaves nothing behind", async t => {
+  const f = fixture(t);
+  f.stub("claude", "/usr/bin/sleep 5");
+  // Like the real server just after its start, this one goes on when the program that started it is stopped.
+  f.stub("tmux", `
+    [[ " $* " == *" new-session "* ]] || exec /usr/bin/tmux "$@"
+    { trap '' TERM; : > starting; /usr/bin/sleep 0.5; /usr/bin/mkdir -p "\${2%/*}"; exec /usr/bin/tmux "$@"; } & wait $!
+  `);
+  await stopClaude(f, "starting");
+  await sleep(1000);
+  assert.deepEqual(readdirSync(f.dir).sort(), ["bin", "starting"]);
+});
+
+test("a stop doesn't wait until Claude has its session ID", async t => {
+  const f = fixture(t);
+  f.stub("claude", `
+    if [[ $1 == --cloud ]]; then printf 'Created cloud session\\nView: mock:/code/session_mock123\\n'; exit; fi
+    echo $$ > "$HOME/new"; /usr/bin/mv "$HOME/new" "$HOME/handoff"; exec /usr/bin/sleep 10
+  `);
+  await stopClaude(f, "handoff");
+  process.kill(Number(f.read("handoff")), "SIGKILL"); // It was still running.
+  assert.deepEqual(readdirSync(f.dir).sort(), ["bin", "handoff"]);
 });
 
 test("Claude creation reads the session ID from a View URL with query parameters, not from the title or the folder", t => {
@@ -197,6 +256,27 @@ test("Codex creation ignores a session ID in the agent's answer and fails if Cod
   })));
 });
 
+test("Codex gets at most one more interrupt, and only while its screen is still open", async t => {
+  const { env, dir, stub } = fixture(t);
+  // The launcher's clock runs ten times as fast, so that its waits don't slow this test down.
+  const fast = "import runpy, sys, time; real, start = time.time, time.time(); time.time = lambda: start + (real() - start) * 10; "
+    + "sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0], run_name='__main__')";
+  stub("codex", 'eval "$CASE"');
+  const run = (name, script) => new Promise(done => {
+    const log = join(dir, name);
+    execFile(join(dir, "bin/python3"), ["-c", fast, resolve("scripts/spawn-codex-cloud.py"), "--prompt", "work"], {
+      cwd: dir, env: { ...env, LOG: log, CASE: `trap 'echo interrupt >> "$LOG"; ${script}' INT
+        printf '\\033]7501;state=done\\007'; while :; do sleep 5 || true; done` }, timeout: 12000,
+    }, (error, stdout, stderr) => done({ code: error?.code ?? 0, stdout, stderr, interrupts: readFileSync(log, "utf8").split("\n").length - 1 }));
+  });
+  const [stuck, slow] = await Promise.all([
+    run("stuck", ":"),
+    run("slow", `printf "\\033[?2004l"; sleep 1; printf "Session ID: %s\\n" "$THREAD"; exit`),
+  ]);
+  assert.deepEqual(stuck, { code: 1, stdout: "", stderr: "Codex Cloud spawn failed: Codex did not exit after the turn finished\n", interrupts: 2 });
+  assert.deepEqual(slow, { code: 0, stdout: env.THREAD + "\n", stderr: "", interrupts: 1 });
+});
+
 test("a Codex CLI that cannot set an effort level for cloud threads is refused before a thread is created", t => {
   const { env, stub, invoke, run, read, dir } = fixture(t);
   stub("codex", CODEX_STUB);
@@ -214,10 +294,11 @@ test("the standalone Python Codex launcher also strips the Cursor key and board 
   const { env, dir, stub } = fixture(t);
   Object.assign(env, { TOKEN_ADMIN: randomUUID(), TOKEN_POLLER: randomUUID(), COS_WEBHOOK_SECRET: randomUUID() });
   stub("codex", `
-    [[ ! -v TOKEN_POLLER && ! -v COS_WEBHOOK_SECRET ]]
+    [[ ! -v TOKEN_POLLER && ! -v COS_WEBHOOK_SECRET && ! -e /proc/$$/fd/9 ]]
     printf '\\033]7501;state=done:app=codex\\007\\033[?2004lSession ID: %s\\n' "$THREAD"
   `);
-  const child = spawnSync(join(dir, "bin/python3"), [resolve("scripts/spawn-codex-cloud.py"), "--prompt", "work"], {
+  // Codex can leave a program running, so it must not get an open file such as the launch lock either.
+  const child = spawnSync("/usr/bin/bash", ["-c", 'exec 9>lock; exec python3 "$1" --prompt work', "run", resolve("scripts/spawn-codex-cloud.py")], {
     cwd: dir, env, encoding: "utf8", timeout: 5000,
   });
   assert.equal(child.status, 0, child.stderr);
@@ -446,17 +527,17 @@ const GIT_PUSH_DRY_RUN = GIT_WITH_GH + " push --dry-run origin HEAD";
 const readPosts = "GET /api/projects/demo/posts?ack=false&max_bytes=262144&since_seq=";
 const deleteProject = "DELETE /api/projects/demo?confirm=demo";
 
-function deleteFixture(t, status = "archived") {
+function deleteFixture(t, status = "archived", repo = "owner/Example.repo") {
   const f = fixture(t);
   const { dir, env, stub } = f;
   const mock = join(dir, "mock.mjs");
   const parent = join(dir, "local projects");
-  const checkout = join(parent, "Example.repo");
+  const checkout = join(parent, repo.split("/")[1]);
   const board = join(checkout, "BOARD.md");
   const config = join(checkout, ".git", "config");
   Object.assign(env, {
     TOKEN_ADMIN: randomUUID(), BOARD_URL: `https://${randomUUID()}.invalid`, TRUST_ZONE: "zone-a",
-    NODE_OPTIONS: "--import=" + pathToFileURL(mock).href, STATUS: status, REPO: "owner/Example.repo",
+    NODE_OPTIONS: "--import=" + pathToFileURL(mock).href, STATUS: status, REPO: repo,
     AGENTS: JSON.stringify([{ agent_id: "codex", session_id: env.THREAD, status: "offline" }]),
   });
   mkdirSync(join(checkout, ".git"), { recursive: true });
@@ -643,7 +724,7 @@ test("swarm-delete executes the reviewed archive and checkout removal only with 
 
 test("swarm-delete skips archive on an archived project and removes only the opted-in repo checkout", t => {
   for (const cleanupEnabled of [false, true]) {
-    const { env, invoke, read, parent, checkout, board, cleanup } = deleteFixture(t);
+    const { env, invoke, read, parent, checkout, board, cleanup } = deleteFixture(t, "archived", cleanupEnabled ? "owner/.github" : undefined);
     writeFileSync(board, [env.BOARD_URL, env.TRUST_ZONE, "demo", "connector", "title", env.REPO].join(" "));
     mkdirSync(join(parent, "demo"));
     writeFileSync(join(parent, "demo/keep"), "untouched");
@@ -660,7 +741,7 @@ test("swarm-delete skips archive on an archived project and removes only the opt
 
 test("swarm-delete rejects unsafe paths and mismatched checkouts before archiving or deleting", t => {
   for (const reason of ["symlink", "linked parent", "linked board", "linked git", "no git", "wrong project",
-    "other zone", "other repo", "other origin", "traversal", "outside parent", "parent itself", "no repo",
+    "other zone", "other repo", "other origin", "traversal", "outside parent", "parent itself", "above parent", "Git folder", "settings folder", "no repo",
     "root", "home", "home target"]) {
     const { env, dir, parent, checkout, board, invoke, read } = deleteFixture(t, "active");
     let directory = parent;
@@ -690,6 +771,9 @@ test("swarm-delete rejects unsafe paths and mismatched checkouts before archivin
     if (reason === "traversal") directory = parent + "/../local projects";
     if (reason === "outside parent") env.REPO = "owner/../../outside";
     if (reason === "parent itself") env.REPO = "owner/.";
+    if (reason === "above parent") env.REPO = "owner/..";
+    if (reason === "Git folder") env.REPO = "owner/.git";
+    if (reason === "settings folder") env.REPO = "owner/.config";
     if (reason === "no repo") env.REPO = "";
     if (reason === "root") directory = "/";
     if (reason === "home") env.HOME = parent;
@@ -698,6 +782,9 @@ test("swarm-delete rejects unsafe paths and mismatched checkouts before archivin
     assert.equal(child.status, 1, reason);
     assert.match(child.stderr, /Refusing/, reason);
     assert.deepEqual(read("events").trim().split("\n"), lookup, reason);
+    if (["outside parent", "parent itself", "above parent", "Git folder", "settings folder", "no repo"].includes(reason)) {
+      assert.match(invoke("--directory", directory).stdout, /no safe path for the registered repository/, reason);
+    }
     assert.ok(existsSync(board), reason);
   }
 });
@@ -888,8 +975,8 @@ function swarmFixture(t, { repo = "example/sample", config, gh = true, admin = t
   env.REPO = repo;
   const checkout = join(dir, "checkout");
   mkdirSync(join(checkout, ".git"), { recursive: true });
-  mkdirSync(join(dir, "projects"));
-  for (const utility of ["mv", "cp", "rm"]) symlinkSync("/usr/bin/" + utility, join(env.PATH, utility));
+  for (const folder of ["projects", "first", "second"]) mkdirSync(join(dir, folder));
+  for (const utility of ["mv", "cp"]) symlinkSync("/usr/bin/" + utility, join(env.PATH, utility));
   const label = `token=none
     if [[ -n \${GH_TOKEN:-} && \${GH_TOKEN:-} == "\${OWNER_GITHUB_TOKEN:-}" ]]; then token=owner
     elif [[ -n \${GH_TOKEN:-} ]]; then token=preset; fi`;
@@ -1502,8 +1589,8 @@ test("zone mismatch prevents repository creation, project registration and spawn
   assert.deepEqual(readdirSync(join(dir, "projects")), []);
 });
 
-test("a failed session ID handoff fails the launcher without printing the transcript", t => {
-  const { stub, invoke, env } = fixture(t);
+test("a failed session ID handoff fails the launcher, but the ID isn't lost and the transcript isn't printed", t => {
+  const { dir, stub, invoke, env } = fixture(t);
   stub("codex", `
     if [[ $1 == exec && $2 == resume ]]; then echo "$THREAD" >&2; exit 1; fi
     [[ -t 1 ]] && printf '\\033]7501;state=done:app=codex\\007\\033[?2004l'
@@ -1511,9 +1598,16 @@ test("a failed session ID handoff fails the launcher without printing the transc
   `);
   const child = invoke("spawn-codex", "--prompt", "start");
   assert.equal(child.status, 1);
-  assert.equal(child.stdout, "");
-  assert.match(child.stderr, /handoff failed/);
-  assert.ok(!child.stderr.includes(env.THREAD));
+  assert.equal(child.stdout, env.THREAD + "\n");
+  assert.equal(child.stderr, "Codex session ID handoff failed\n");
+  stub("claude", `
+    if [[ $1 == -p ]]; then echo "private transcript"; exit 1; fi
+    printf 'Created cloud session\\nView: https://example.invalid/code/session_example\\n'
+  `);
+  const claude = invoke("spawn-claude", "--repo", dir, "--account", "1", "--prompt", "start");
+  assert.equal(claude.status, 1);
+  assert.equal(claude.stdout, "session_example\n");
+  assert.equal(claude.stderr, "Claude session ID handoff failed\n");
 });
 
 test("spin-up invites a collaborator, accepts with the default gh login, and reports the repository and the invitation", t => {
@@ -1739,7 +1833,7 @@ test("--seats-only refuses a different origin and unconfigured or mismatched boa
   }
 });
 
-test("--seats-only rejects --existing-repo, an empty request and a repeated Claude account", t => {
+test("--seats-only rejects --existing-repo, an empty request, a repeated Claude account and an unsafe repository name", t => {
   const { args, board, events, invoke, place, stub } = swarmFixture(t, { admin: false });
   stub("claude", CLAUDE_STUB);
   place(board());
@@ -1747,6 +1841,7 @@ test("--seats-only rejects --existing-repo, an empty request and a repeated Clau
     [["--existing-repo", "--spawn-codex"], 1, /not both/],
     [[], 1, /at least one seat/],
     [["--spawn-claude", "1", "--spawn-claude", "1"], 2, /Usage/],
+    ...[".", "..", ".git", "sample.git", "-sample", ".config", ".claude", ".github.git", ".github-other"].map(name => [["--repo", "example/" + name, "--spawn-codex"], 2, /Usage/]),
   ]) {
     const child = invoke("swarm-start", ...args, "--seats-only", ...extra);
     assert.equal(child.status, status);
@@ -1764,9 +1859,62 @@ test("a failed seat does not stop the others and the summary limits the retry to
   const child = invoke("swarm-start", ...args, "--seats-only", "--spawn-claude", "1", "--spawn-claude", "2", "--spawn-codex");
   assert.equal(child.status, 1);
   assert.equal(child.stdout, `session_second\n${env.THREAD}\n`);
-  assert.match(child.stderr, /claude1: failed\n {2}claude2: launched \(session_second\)\n {2}codex: launched/);
+  assert.match(child.stderr, /claude1: failed, and no session ID came back\n {2}claude2: launched \(session_second\)\n {2}codex: launched/);
   assert.match(child.stderr, /Failed: claude1\..*--seats-only for these seats only/);
   assert.deepEqual(events().slice(1), ["claude first", "claude second", "codex"]);
+});
+
+test("a seat whose handoff failed counts as failed, and the summary still names its session", t => {
+  const { args, board, invoke, place, stub } = swarmFixture(t, { admin: false });
+  stub("claude", CLAUDE_STUB.replace("exit 0", "exit 1"));
+  place(board());
+  const child = invoke("swarm-start", ...args, "--seats-only", "--spawn-claude", "1");
+  assert.equal(child.status, 1);
+  assert.equal(child.stdout, "session_first\n");
+  assert.match(child.stderr, /claude1: started \(session_first\), but it's not certain that it got its session ID\n.*Failed: claude1\./s);
+});
+
+test("swarm-start starts a seat again only with --replace and the last line of its launch record", t => {
+  const { dir, env, args, board, events, invoke, place, stub } = swarmFixture(t, { admin: false });
+  stub("claude", CLAUDE_STUB);
+  stub("codex", CODEX_QUICK_STUB);
+  place(board());
+  const start = (...extra) => invoke("swarm-start", ...args, "--seats-only", ...extra);
+  const record = join(dir, ".local/state/agent-board/launches/zone-a/sample/codex");
+  assert.equal(start("--spawn-codex").status, 0);
+  assert.match(readFileSync(record, "utf8"), new RegExp(`^\\n\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\dZ-[0-9a-f]{8}\\n${env.THREAD}\\n$`));
+  assert.equal(statSync(record).mode & 0o777, 0o600);
+  const count = events().length;
+  // One refused seat stops all of them, also a seat that was never started.
+  for (const replace of [[], ["--replace", "codex=none"], ["--replace", "codex=" + randomUUID()]]) {
+    const child = start("--spawn-claude", "1", "--spawn-codex", ...replace);
+    assert.equal(child.status, 1);
+    assert.equal(child.stderr, "Nothing was started, because of an earlier launch. Leave out the agents that are running. For each of the others, "
+      + `a person first has to check that no session is left. Then use: --replace codex=${env.THREAD}\n`);
+  }
+  // The same rule protects a new project whose ID was used before. Nothing is created for it.
+  assert.match(invoke("swarm-start", ...args, "--spawn-codex").stderr, /TOKEN_ADMIN/);
+  env.TOKEN_ADMIN = randomUUID();
+  assert.match(invoke("swarm-start", ...args, "--spawn-codex").stderr, /^Nothing was started/);
+  delete env.TOKEN_ADMIN;
+  assert.equal(events().length, count);
+  const old = env.THREAD;
+  env.THREAD = randomUUID();
+  assert.equal(start("--spawn-codex", "--replace", "codex=" + old).stdout, env.THREAD + "\n");
+  assert.equal(start("--spawn-codex", "--replace", "codex=" + old).status, 1);
+  for (const [extra, status, error] of [
+    [["--spawn-codex", "--replace", "codex"], 2, /Usage/], [["--spawn-codex", "--replace", "cos=none"], 2, /Usage/],
+    [["--spawn-codex", "--replace", "codex=$(id)"], 2, /Usage/],
+    [["--spawn-codex", "--replace", "codex=a", "--replace", "codex=b"], 2, /Usage/],
+    [["--spawn-codex", "--replace", "claude1=none"], 1, /--replace claude1 needs the option that starts claude1/],
+  ]) {
+    const child = start(...extra);
+    assert.equal(child.status, status);
+    assert.match(child.stderr, error);
+  }
+  for (const extra of [["--check"], ["--directory", "-"]]) {
+    assert.match(invoke("swarm-start", ...args, "--existing-repo", ...extra).stderr, /need --seats-only/);
+  }
 });
 
 test("TOKEN_COS registers cos as idle after the push or in --seats-only, without --replace", t => {

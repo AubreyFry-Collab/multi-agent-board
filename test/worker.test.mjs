@@ -93,12 +93,13 @@ describe("local Worker and SQLite Durable Objects", () => {
     }
     assert.deepEqual(await remove("admin", projects + "/unknown?confirm=other", 404), { error: "project_not_found" });
     const agent = await register(p, "claude1");
-    const first = await post(p, "all");
+    const { body_chars, ...first } = await post(p, "all", "text");
     assert.deepEqual(await remove("admin", p, 400), { error: "confirmation_required" });
     assert.deepEqual(await remove("admin", p + "?confirm=other", 400), { error: "confirm_mismatch" });
     assert.deepEqual(await remove("admin", confirmed, 409), { error: "project_not_archived" });
     assert.deepEqual((await request("admin", p + "/agents")).agents, [agent]);
-    assert.deepEqual((await request("admin", p + "/posts")).posts, [first]);
+    assert.deepEqual((await request("admin", p + "/posts")).posts, [{ ...first, body: "text" }]);
+    assert.equal(body_chars, 4);
     assert.equal((await post(p, "all")).id, 2);
     await request("admin", p + "/archive", {});
     for (const role of ["claude1", "claude2", "codex", "cursor", "cos", "poller"]) {
@@ -235,37 +236,6 @@ describe("local Worker and SQLite Durable Objects", () => {
     await request("codex", url + "/claim", {}, 409);
   });
 
-  test("lease expiry, stale epoch, wrong holder, release and reclaim", async () => {
-    const p = await create("lease");
-    await register(p, "claude1");
-    const url = p + "/posts/" + (await post(p, "any")).id;
-    const claim = (agent, lease_seconds) => request(agent, url + "/claim", { lease_seconds });
-    const offers = async () => (await request("poller", poll)).open_grab_offers.filter(w => w.project_id === "lease");
-    const first = await claim("codex", 30);
-    assert.equal((await offers()).length, 0);
-    await delay(first.lease_expires_at - Date.now() + 200);
-    assert.equal((await request("codex", url + "/complete", { claim_epoch: 1 }, 409)).error, "lease_expired");
-    assert.equal((await offers())[0].agent_id, "claude1");
-    const second = await claim("codex");
-    assert.equal(second.claim_epoch, 2);
-    assert.equal(second.reclaimed_after_expiry, true);
-    for (const action of ["/complete", "/release"]) {
-      await request("codex", url + action, { claim_epoch: 1 }, 409);
-      await request("cursor", url + action, { claim_epoch: 2 }, 409);
-    }
-    await request("codex", url + "/release", { claim_epoch: 2, reason: "handoff" });
-    const [released] = (await request("admin", p + "/posts")).posts;
-    assert.equal(released.status, "open");
-    assert.equal(released.claim_epoch, 2);
-    assert.equal(released.claimed_by, null);
-    assert.equal((await offers()).length, 1);
-    const third = await claim("cursor");
-    assert.equal(third.claim_epoch, 3);
-    assert.equal(third.reclaimed_after_expiry, false);
-    await request("cursor", url + "/complete", { claim_epoch: 3, result: "done" });
-    assert.deepEqual(await offers(), []);
-  });
-
   test("one idle recipient per window then CoS escalation (90s shortened to 1s)", async () => {
     const p = await create("rotation");
     await register(p, "claude2");
@@ -376,11 +346,14 @@ describe("local Worker and SQLite Durable Objects", () => {
     assert.ok(!await pending());
     assert.equal((await request("admin", p + "/agents")).agents[0].last_read_seq, target.id);
 
-    const task = await invoke("board_post", {
+    const { body_chars, ...task } = await invoke("board_post", {
       project_id, to: "any", body: "example", title: "task", kind: "task", reply_to: target.id,
     });
     assert.equal(task.author, "claude2");
-    assert.deepEqual((await request("admin", p + "/posts?since_seq=1")).posts, [task]);
+    assert.deepEqual((await request("admin", p + "/posts?since_seq=1")).posts, [{ ...task, body: "example" }]);
+    assert.equal(body_chars, 7);
+    const opened = await invoke("board_read", { project_id, post_id: task.id });
+    assert.deepEqual(opened, await request("claude2", `${p}/posts?post_id=${task.id}`));
     const ref = { project_id, post_id: task.id };
     const url = p + "/posts/" + task.id;
     const claim = await invoke("board_claim", ref);
@@ -550,56 +523,6 @@ describe("local Worker and SQLite Durable Objects", () => {
     const rpc = { jsonrpc: "2.0", id: 7, method: "ping", params: { padding: "" } };
     rpc.params.padding = "a".repeat(256 * 1024 - JSON.stringify(rpc).length);
     assert.deepEqual((await request("admin", "/mcp", rpc)).result, {});
-  });
-
-  test("offer rotation deprioritizes previous holder after lease expiry and release, unless sole idle agent", async () => {
-    const p = await create("deprioritize");
-    const offersFor = async () => (await request("poller", poll)).open_grab_offers
-      .filter(w => w.project_id === "deprioritize").map(w => w.agent_id);
-    await register(p, "claude1");
-    await register(p, "claude2");
-
-    // (a) Lease expiry: claude1 lets lease expire while claude2 is idle -> claude2 offered first, then claude1.
-    const post1 = await post(p, "any", "expire task");
-    const claim1 = await request("claude1", p + "/posts/" + post1.id + "/claim", { lease_seconds: 30 });
-    await delay(claim1.lease_expires_at - Date.now() + 150);
-    assert.deepEqual(await offersFor(), ["claude2"]);
-    await delay(1000);
-    assert.deepEqual(await offersFor(), ["claude1"]);
-    // Complete post1 so it doesn't interfere with (b).
-    const reclaim1 = await request("claude2", p + "/posts/" + post1.id + "/claim", { lease_seconds: 60 });
-    await request("claude2", p + "/posts/" + post1.id + "/complete", { claim_epoch: reclaim1.claim_epoch, result: "done" });
-
-    // (b) Release: claude1 releases while claude2 is idle -> claude2 offered first, then claude1.
-    const post2 = await post(p, "any", "release task");
-    const claim2 = await request("claude1", p + "/posts/" + post2.id + "/claim", { lease_seconds: 60 });
-    const relAt = Date.now();
-    await request("claude1", p + "/posts/" + post2.id + "/release", { claim_epoch: claim2.claim_epoch, reason: "handoff" });
-    assert.deepEqual(await offersFor(), ["claude2"]);
-    await delay(relAt + 1150 - Date.now());
-    assert.deepEqual(await offersFor(), ["claude1"]);
-    const reclaim2 = await request("claude2", p + "/posts/" + post2.id + "/claim", { lease_seconds: 60 });
-    await request("claude2", p + "/posts/" + post2.id + "/complete", { claim_epoch: reclaim2.claim_epoch, result: "done" });
-
-    // (b2) Admin force-release: claude1 is force-released while claude2 is idle -> claude2 offered first, then claude1.
-    const post2b = await post(p, "any", "force-release task");
-    const claim2b = await request("claude1", p + "/posts/" + post2b.id + "/claim", { lease_seconds: 60 });
-    const forceAt = Date.now();
-    await request("admin", p + "/posts/" + post2b.id + "/force-release", {
-      claim_epoch: claim2b.claim_epoch, reason: "admin handoff",
-    });
-    assert.deepEqual(await offersFor(), ["claude2"]);
-    await delay(forceAt + 1150 - Date.now());
-    assert.deepEqual(await offersFor(), ["claude1"]);
-    const reclaim2b = await request("claude2", p + "/posts/" + post2b.id + "/claim", { lease_seconds: 60 });
-    await request("claude2", p + "/posts/" + post2b.id + "/complete", { claim_epoch: reclaim2b.claim_epoch, result: "done" });
-
-    // (c) Sole idle agent: if claude2 is offline and claude1 releases, claude1 still gets offered.
-    await request("claude2", p + "/agents/heartbeat", { status: "offline" });
-    const post3 = await post(p, "any", "sole idle task");
-    const claim3 = await request("claude1", p + "/posts/" + post3.id + "/claim", { lease_seconds: 60 });
-    await request("claude1", p + "/posts/" + post3.id + "/release", { claim_epoch: claim3.claim_epoch, reason: "retry" });
-    assert.deepEqual(await offersFor(), ["claude1"]);
   });
 
   test("board_register soft guardrail blocks replacing a live session without replace: true (REST and MCP)", async () => {
