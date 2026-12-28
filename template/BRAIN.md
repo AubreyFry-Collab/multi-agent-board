@@ -28,6 +28,14 @@ Describe the main components, how data moves between them, and trust boundaries.
 | --- | --- | --- | --- |
 | | | | |
 
+## Ideas and Problems
+
+What gets in the agents' way, and ideas for improvements or new features.
+
+| Idea or problem | Cost or benefit | Reported by | Status |
+| --- | --- | --- | --- |
+| | | | |
+
 ## Open Questions
 
 - [ ] What needs a decision, who owns it, and when is it needed?

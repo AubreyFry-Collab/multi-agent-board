@@ -26,6 +26,8 @@ while (( $# )); do
   shift 2
 done
 export PATH="$HOME/.local/bin:$PATH"
+# Stay out of the project's folder, because Codex can read settings there that start programs.
+cd -- "$HOME"
 # Interactive codex --cloud refuses an effort setting. The handoff message below sets it
 # instead, and Codex saves it on the thread. That needs Codex 0.180.0 or later.
 if [[ -n $effort ]] && command -v codex >/dev/null && [[ $(codex exec resume --help 2>/dev/null) != *--effort* ]]; then

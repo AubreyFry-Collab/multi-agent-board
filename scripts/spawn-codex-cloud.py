@@ -7,7 +7,8 @@ so they appear in the Codex web, desktop and mobile Recents. Threads created by
 `codex exec resume --cloud <thread_id>`, which keeps it visible.
 
 The TUI runs in a pseudo-terminal. After the first turn finishes, the script
-quits the TUI and reads the "Session ID:" line it prints on exit.
+quits the TUI and reads the "Session ID:" line it prints on exit. An agent's answer
+can contain a line like that too, so only text after the TUI has closed counts.
 Standard library only. Works for system users without a login shell.
 """
 import argparse
@@ -26,8 +27,11 @@ import termios
 import time
 
 UUID = b"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
-SESSION_ID = re.compile(rb"Session ID:\s*(" + UUID + b")")
-TURN_DONE = re.compile(rb"7501;state=done\b")
+# No words come before it on its line, because Codex can also print the thread's title.
+SESSION_ID = re.compile(rb"^[^\w\n]*Session ID:\s*(" + UUID + rb")\b", re.M)
+TURN_DONE = re.compile(rb"\x1b\]7501;state=done\b")
+TUI_CLOSED = b"\x1b[?2004l"  # Codex turns bracketed paste off before it prints its last lines.
+CONTROL_CODES = re.compile(rb"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))")
 ROWS, COLS = 50, 200
 
 
@@ -183,6 +187,16 @@ def stop_child(pid, fd):
                 return
 
 
+def session_id(raw):
+    """Return the ID that Codex printed after its first turn ended and the TUI closed, or None."""
+    done = TURN_DONE.search(raw)
+    closed = raw.find(TUI_CLOSED, done.end()) if done else -1
+    if closed < 0:
+        return None
+    ids = SESSION_ID.findall(CONTROL_CODES.sub(b"", raw[closed:]))
+    return ids[-1].decode("ascii").lower() if ids else None
+
+
 def spawn(args):
     codex = shutil.which(args.codex_bin, path=(os.environ.get("HOME", "") + "/.local/bin:" + os.environ.get("PATH", os.defpath)))
     if codex:
@@ -245,7 +259,7 @@ def spawn(args):
                 except OSError:
                     pass
                 quitting = time.time()
-            elif quitting is not None and time.time() - quitting > 5 and not SESSION_ID.search(raw):
+            elif quitting is not None and time.time() - quitting > 5 and not session_id(raw):
                 try:
                     os.write(fd, b"\x03")
                 except OSError:
@@ -267,10 +281,10 @@ def spawn(args):
         raise SpawnError(failure)
     if finished is None:
         raise SpawnError("Codex exited before the first turn finished")
-    match = SESSION_ID.search(bytes(raw))
-    if not match:
+    thread = session_id(raw)
+    if not thread:
         raise SpawnError("Codex did not print a session ID on exit")
-    return match.group(1).decode("ascii").lower()
+    return thread
 
 
 def main(argv=None):
