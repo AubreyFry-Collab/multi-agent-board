@@ -1,9 +1,10 @@
 name: CI
 
+# No run after a merge: a PR has to contain the newest main, so this has already tested what main becomes.
+# Start it by hand if something reached main without a PR.
 on:
-  push:
-    branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -13,9 +14,9 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  ci:
+  checks:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -25,4 +26,41 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm run lint:shell
-      - run: npm test
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        # The slowest part decides how long CI takes, so the slowest files are on their own.
+        # The last part runs every other file, so a new one can't be forgotten.
+        tests:
+          - --test-name-pattern='Claude|Codex|Cursor|delete' test/launchers.test.mjs
+          - --test-skip-pattern='Claude|Codex|Cursor|delete' test/launchers.test.mjs
+          - test/review.test.mjs
+          - test/swarm-launch.test.mjs
+          - test/expired-claims.test.mjs test/worker.test.mjs
+          - test/!(launchers|review|swarm-launch|expired-claims|worker).test.mjs
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      # In memory: after npm ci the disk is busy for a while, and the boards' saves then wait
+      # for up to half a second. Tests that need the next offer at the right moment failed over it.
+      - env:
+          TMPDIR: /dev/shm
+        run: |
+          shopt -s extglob
+          node --test ${{ matrix.tests }}
+  # The one result to look at. Without always(), a failed part would only skip this job,
+  # and GitHub counts a skipped job as a success.
+  ci:
+    if: always()
+    needs: [checks, test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - run: test "${{ needs.checks.result }} ${{ needs.test.result }}" = "success success"

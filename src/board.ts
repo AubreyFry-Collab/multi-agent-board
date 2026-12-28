@@ -15,6 +15,10 @@ type Post = {
   id: number;
   author: AgentId;
   to: string;
+  body: string;
+  title: string | null;
+  kind: string;
+  reply_to: number | null;
   status: "open" | "claimed" | "done";
   claimed_by: AgentId | null;
   completed_by: AgentId | null;
@@ -30,6 +34,17 @@ const utf8 = new TextEncoder();
 const jsonBytes = (value: unknown) => utf8.encode(JSON.stringify(value)).length;
 // Room kept for a read response's own keys, brackets and counters.
 const envelopeBytes = 128;
+
+// What an agent's own read says about a post that it only needs to know about: another
+// agent's mail, or its own post. It opens the post by ID if it needs the text.
+function shortPost({ id, author, to, kind, title, body, reply_to }: Post) {
+  // The u flag counts whole characters, so the cut never leaves half an emoji.
+  const first_line = /\S.{0,99}/u.exec(body)?.[0];
+  return {
+    id, author, to, kind, title, first_line, ...(reply_to !== null && { reply_to }),
+    body: null, body_omitted: true, body_chars: body.length,
+  };
+}
 
 // An offered post as a read can list it: whole, or without its long text. The sizes
 // include the comma that follows an entry, and short is never the larger form.
@@ -285,17 +300,23 @@ export class ProjectBoard extends DurableObject<Env> {
       INSERT INTO posts (author, "to", body, title, kind, reply_to, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *
     `, author, p.to, p.body, p.title ?? null, p.kind ?? "note", p.reply_to ?? null, now, now).one();
+    // The author has the text. Its length shows that all of it arrived.
+    const { body, ...sent } = row;
+    const receipt = { ...sent, body_chars: body.length };
     if (p.to === "any") this.schedule(row, now);
     else if (p.to !== "all") {
       const registered = this.sql.exec("SELECT 1 FROM agents WHERE agent_id = ?", p.to).toArray().length > 0;
-      return reply({ ...row, recipient_registered: registered }, 201);
+      return reply({ ...receipt, recipient_registered: registered }, 201);
     }
-    return reply(row, 201);
+    return reply(receipt, 201);
   }
 
   // Assemble the whole response first, then record the receipt for exactly the last
   // post in it. A read that fails while it is assembled writes no receipt for its page.
-  read(reader: AgentId | null, args: Args<"board_read">) {
+  // Only the tool layer asks for short posts, and only on a board that is active there.
+  // An explicit since_seq always returns whole posts: agents open and recover posts with
+  // it, and scripts outside this repository rely on it.
+  read(reader: AgentId | null, args: Args<"board_read">, shorten = false) {
     const { since_seq, limit = 100, ack = true, max_bytes = readLimits.defaultBytes, ack_through } = args;
     // Only an agent has a cursor, offers and receipts.
     const agent = reader && isAgent(reader) ? reader : null;
@@ -317,16 +338,19 @@ export class ProjectBoard extends DurableObject<Env> {
     const pending = agent ? this.offered(agent) : null;
     let listed = fitOffers(pending?.candidates ?? [], Math.floor(max_bytes / 8));
     let room = max_bytes - envelopeBytes - listed.bytes;
-    const posts: Post[] = [];
+    const isShort = (row: Post) => shorten && since_seq === undefined && active && agent !== null
+      && row.to !== agent && row.to !== "any" && (row.to !== "all" || row.author === agent);
+    const posts: { id: number }[] = [];
     let has_more = false;
     const rows = this.sql.exec<Post>("SELECT * FROM posts WHERE id > ? ORDER BY id LIMIT ?", from, limit + 1);
     for (const row of rows) {
-      const size = jsonBytes(row) + 1;
+      const post = isShort(row) ? shortPost(row) : row;
+      const size = jsonBytes(post) + 1;
       if (posts.length === limit || (posts.length > 0 && size > room)) {
         has_more = true;
         break;
       }
-      posts.push(row);
+      posts.push(post);
       room -= size;
     }
     // A page that ends early would otherwise leave its statement active.

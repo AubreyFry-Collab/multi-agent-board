@@ -128,6 +128,7 @@ export function parseArgs(argv) {
   }
   const [command, ...args] = rest;
   switch (command) {
+    case "zone":
     case "projects": {
       if (args.length > 0) throw new Error("unexpected_arguments");
       return { command, zone, envFile };
@@ -146,6 +147,7 @@ export function parseArgs(argv) {
       let limit;
       let max_bytes;
       let ack;
+      let post_id;
       for (let i = 1; i < args.length; i++) {
         const flag = args[i];
         if (flag === "--since-seq") {
@@ -158,11 +160,20 @@ export function parseArgs(argv) {
         } else if (flag === "--max-bytes") {
           max_bytes = parsePosInt(requireValue(args, i, flag), "invalid_max_bytes");
           i++;
-        } else if (flag === "--no-ack") {
+        } else if (flag === "--no-ack" || flag === "--ack=false") {
           ack = false;
+        } else if (flag === "--post") {
+          post_id = parsePosInt(requireValue(args, i, flag), "invalid_post_id");
+          i++;
         } else {
           throw new Error("unknown_flag");
         }
+      }
+      if (post_id !== undefined) {
+        // One whole post. This read never moves the cursor, and boards that don't know
+        // the post_id option yet answer it too.
+        if (args.length !== 3) throw new Error("unexpected_arguments");
+        return { command, project_id, post_id, since_seq: post_id - 1, limit: 1, ack: false, zone, envFile };
       }
       return { command, project_id, since_seq, limit, max_bytes, ack, zone, envFile };
     }
@@ -252,6 +263,8 @@ export function buildRequest(parsed, { origin, token, readFile = readFileSync })
   const headers = { authorization: `Bearer ${token}` };
   const base = `/api/projects`;
   switch (parsed.command) {
+    case "zone":
+      return { method: "GET", url: new URL("/api/zone", origin).href, headers };
     case "projects":
       return { method: "GET", url: new URL(base, origin).href, headers };
     case "agents":
@@ -316,7 +329,7 @@ export function buildRequest(parsed, { origin, token, readFile = readFileSync })
 const SAFE_ERROR_CODES = new Set([
   "invalid_zone", "private_config_invalid", "config_dir_unknown", "env_file_unreadable", "missing_board_url", "invalid_board_url",
   "missing_cos_token", "invalid_cos_token", "unexpected_arguments", "missing_project_id",
-  "invalid_project_id", "invalid_since_seq", "invalid_limit", "invalid_max_bytes", "unknown_flag", "invalid_to",
+  "invalid_project_id", "invalid_since_seq", "invalid_limit", "invalid_max_bytes", "invalid_post_id", "post_not_found", "unknown_flag", "invalid_to",
   "conflicting_body_flags", "missing_body", "invalid_kind", "invalid_reply_to",
   "invalid_status", "unknown_command", "body_file_unreadable", "empty_body",
   "request_failed", "invalid_response", "http_error", "zone_mismatch",
@@ -339,9 +352,11 @@ export function formatSafeError(error) {
 const USAGE = [
   "Usage: cos-board.mjs [--zone <zone> | --env-file <path>] <command> ...",
   "Commands:",
+  "  zone",
   "  projects",
   "  agents <project_id>",
-  "  read <project_id> [--since-seq N] [--limit N] [--max-bytes N] [--no-ack]",
+  "  read <project_id> [--since-seq N] [--limit N] [--max-bytes N] [--no-ack | --ack=false]",
+  "  read <project_id> --post N",
   "  post <project_id> --to <target> (--body TEXT | --body-file PATH) [--title TEXT] [--kind KIND] [--reply-to N]",
   "  register <project_id> [--status idle|busy|offline] [--replace]",
   "  heartbeat <project_id> --status <idle|busy|offline>",
@@ -398,6 +413,11 @@ export async function runCli(argv, {
         status: response.status,
         apiError: typeof data?.error === "string" ? data.error : undefined,
       });
+    }
+    if (parsed.post_id !== undefined) {
+      const post = data?.posts?.[0];
+      if (post?.id !== parsed.post_id) throw new Error("post_not_found");
+      data = { posts: [post] };
     }
     stdout(JSON.stringify(data, null, 2));
     return 0;

@@ -116,7 +116,7 @@ async function postCount(path) {
 }
 
 function inspectCheckout(repo) {
-  if (typeof repo !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9-]*\/[a-zA-Z0-9_][a-zA-Z0-9._-]*$/.test(repo)) {
+  if (typeof repo !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9-]*\/([a-zA-Z0-9_][a-zA-Z0-9._-]*(?<!\.git)|\.github(-private)?)$/.test(repo)) {
     return { detail: "no safe path for the registered repository" };
   }
   const name = repo.split("/")[1];

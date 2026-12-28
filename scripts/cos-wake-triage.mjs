@@ -123,6 +123,10 @@ function readEnv(path) {
   }
 }
 
+// Cos wrote these itself, so they are no unread mail.
+// A post to itself is, and one to any can come back with a result.
+const ownPost = post => post.author === "cos" && post.to !== "cos" && post.to !== "any";
+
 const mentionsCos = text => typeof text === "string" && /\bcos\b/i.test(text);
 
 async function boardFetch(origin, token, path) {
@@ -159,6 +163,7 @@ async function readPosts(projectId, ack, env, posts, mentions, progress) {
   url.searchParams.set("limit", "50");
   url.searchParams.set("max_bytes", "262144");
   url.searchParams.set("ack", String(ack));
+  let last = 0;
   for (let page = 0; page < MAX_PAGES; page++) {
     progress.posts_started = true;
     const { response, signal } = await boardFetch(origin, token, url);
@@ -176,20 +181,23 @@ async function readPosts(projectId, ack, env, posts, mentions, progress) {
       throw Object.assign(new Error("invalid_response"), { status });
     }
     for (const post of data.posts) {
-      if (!Number.isSafeInteger(post?.id) || post.id <= (posts.at(-1)?.seq ?? 0)) {
+      if (!Number.isSafeInteger(post?.id) || post.id <= last) {
         throw Object.assign(new Error("invalid_response"), { status });
       }
+      last = post.id;
+      if (ownPost(post)) continue;
       posts.push({
         seq: post.id, from: scalar(post.author) ?? null, to: scalar(post.to) ?? null,
         kind: scalar(post.kind) ?? null, reply_to: scalar(post.reply_to) ?? null,
         title: scalar(post.title) ?? null,
       });
-      // The body is not listed, but a mention in it makes the post more likely to be.
-      if (mentionsCos(post.title) || mentionsCos(post.body)) mentions.add(post.id);
+      // The text is not listed, but a mention in it makes the post more likely to be. A
+      // post between two other agents can come with only its first line.
+      if (mentionsCos(post.title) || mentionsCos(post.body ?? post.first_line)) mentions.add(post.id);
     }
     if (!data.has_more) return false;
     // Start at the CoS cursor, then page by ID even when ack=false leaves it unchanged.
-    url.searchParams.set("since_seq", String(posts.at(-1).seq));
+    url.searchParams.set("since_seq", String(last));
   }
   return true;
 }
@@ -247,8 +255,10 @@ async function triage(event, env, zone) {
       result.has_more = result.truncated = true;
     }
     if (targeted) {
-      if (!posts.length) return { ...context, ...noop("no_unread_posts"), posts, post_count: 0 };
-      result.summary = posts.length === 1 ? "1 unread board post." : posts.length + " unread board posts.";
+      // Cos's own posts can fill every page that was read. Then the unread mail is still to come.
+      if (!posts.length && !result.has_more) return { ...context, ...noop("no_unread_posts"), posts, post_count: 0 };
+      result.summary = !posts.length ? "More unread board posts remain."
+        : posts.length === 1 ? "1 unread board post." : posts.length + " unread board posts.";
     }
   } catch (error) {
     const { error: code, status } = JSON.parse(formatSafeError(error));

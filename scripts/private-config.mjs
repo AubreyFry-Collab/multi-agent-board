@@ -45,7 +45,7 @@ export function loadPrivateConfig(env = process.env) {
     if (chosen || error.code !== "ENOENT") throw new Error("private_config_invalid");
     config = {};
   }
-  const { config_dir, zones = GENERIC_ZONES, accounts = [], default_identity, seat_defaults = {} } =
+  const { config_dir, seat_host, zones = GENERIC_ZONES, accounts = [], default_identity, seat_defaults = {} } =
     isObject(config) ? config : { zones: null };
   if (!isObject(zones) || !Object.entries(zones).every(([name, zone]) => validZone(name)
       && isObject(zone) && optional(zone.github_token_env, ENV_NAME))
@@ -54,10 +54,13 @@ export function loadPrivateConfig(env = process.env) {
       && optional(account.github_token_env, ENV_NAME) && optional(account.collaborator, LOGIN))
     || (default_identity !== undefined && !identity(default_identity))
     || !isObject(seat_defaults) || !Object.entries(seat_defaults).every(validSeat)
-    || (config_dir !== undefined && !(typeof config_dir === "string" && isAbsolute(config_dir)))) {
+    || (config_dir !== undefined && !(typeof config_dir === "string" && isAbsolute(config_dir)))
+    // The program that runs a command on the seat host, and its first arguments.
+    || (seat_host !== undefined && !(Array.isArray(seat_host) && matches(seat_host[0], WORD)
+      && seat_host.every(word => matches(word, LINE))))) {
     throw new Error("private_config_invalid");
   }
-  return { config_dir, zones, accounts, default_identity, seat_defaults, template_dir: join(dirname(file), "template") };
+  return { config_dir, seat_host, zones, accounts, default_identity, seat_defaults, template_dir: join(dirname(file), "template") };
 }
 
 // For shell callers: check the zone, then print one value per line in a fixed order.

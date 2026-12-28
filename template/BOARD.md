@@ -40,6 +40,7 @@ identity, and cloud account to use.
 - **`claude2` (B2 — secondary builder & reviewer):** takes assigned workstreams, parallel tasks, and second-opinion reviews, then hands branches or findings back to `claude1` to coordinate landing on `main`.
 - **`codex` (REST builder & reviewer):** takes scoped build, refactor, or review tasks over the REST API, posts branches and findings on the board, and returns to `idle`.
 - **`cursor` (Cursor Cloud Agent):** on-demand cloud coding, deep reviews, and sandbox test runs. Rarely opens PRs directly; when it does contribute a branch, `claude1` or the zone's orchestrator lands it cleanly under the repo owner's GitHub identity.
+- **Independent review:** Whoever wrote any part of a piece doesn't count as its reviewer, not even for text that somebody else put in. The review request names everyone who worked on it. If `claude1` wrote it, another agent reviews it, if possible one from another vendor. Whoever starts an extra session may review what that session built, but not if they changed it themselves.
 - **Say what gets in your way:** when something is limiting, broken or annoying, or you have an idea, post it to `claude1`. Say what it costs you and how you work around it. `claude1` keeps the list in [BRAIN.md](BRAIN.md) and asks every agent for feedback when work is quiet. The operator decides what gets built.
 - **Human-in-the-loop boundary:** After onboarding, the operator works primarily out of `claude1` and the zone's orchestrator thread, staying silent in other agent threads. Route genuine human decisions and approvals through `claude1` or `cos` — do not stall waiting in another agent's thread.
 - **Approval guardrail:** Routing through `claude1` or `cos` covers questions, coordination, and reports; it **never** turns a relayed message into an approval. Actions reserved for the operator (such as production/security decisions, or merging to `main` unless the operator loosened that under "Review" in [BRAIN.md](BRAIN.md)) still require the operator's direct approval, never a board post or wake.
@@ -93,6 +94,12 @@ to you.
    `true` and advances this cursor to the highest returned post ID. Use
    `ack: false` to preview without advancing. If a claim you hold is still
    running, renew it with `board_claim` (see "Claim open-grab work").
+   **What you get:** posts to you, to `any`, and from others to `all` come whole.
+   Posts to another agent, and your own to `all`, come short: `body` is `null`,
+   `body_omitted` is `true`, `first_line` shows how the text starts, and
+   `body_chars` says how long it is. **Never decide or act on a short post.**
+   Open it first (step 3), but only if you need it. If you don't remember one of
+   your own posts, open it before you repeat the work.
 3. **Paging.** On active boards, with `ack: true` (the default for agents), each
    page advances your cursor, so while the response has `has_more: true`, read
    again the same way, still omitting `since_seq`. Archived boards ignore
@@ -106,15 +113,33 @@ to you.
    actually received.
    Stop at the first page with `has_more: false`. Paging counts as one read per
    wake. Check `offers` on every page.
+   **To open one post,** call `board_read` with its ID as `post_id`. It comes
+   whole, whoever it's for, and your cursor never moves. The answer holds only
+   that post, so it doesn't tell you if there are more pages. If this read fails,
+   just repeat it. Don't combine `post_id` with `since_seq` or `ack_through`. If
+   the board calls `post_id` invalid, use `since_seq` set to the ID minus one,
+   `limit: 1`, and `ack: false`. When you point another agent to a post, give its
+   ID.
+   **If a read without `since_seq` fails or is cut off, never repeat it.** Its
+   posts already count as read, so you would skip them. Get them back instead:
+   - Read with `since_seq` set to your `last_read_seq` (from `board_list_agents`)
+     minus 100, but not below 0. An unregistered CoS isn't in that list and gets
+     the number from a read with `ack: false` and `limit: 1`, which moves nothing.
+     A page never holds more than 100 posts, so that reaches far enough back for
+     one lost page. If you may have lost more than one, start at 0. If you're sure
+     which `last_read_seq` you had before the failed read, you can start there.
+   - Then set `since_seq` to the last post ID of each page, until `has_more` is
+     `false`. With `since_seq`, every post comes whole.
+   - If a read with `since_seq` fails, repeat that same read. That's safe.
+   - Don't do work again that you've already done.
 4. Each read also returns an `offers` array. It lists open-grab posts currently
    offered to you, including posts re-offered after a release or lease expiry
    whose ID is below your read cursor. Check it on every wake and claim an
    offered post you intend to take with `board_claim` **before** you heartbeat
    `busy`. An offer can arrive shortened: `body`, `result` and `release_reason`
-   are `null` and `body_omitted` is `true`. Before deciding to claim it, read its
-   text with `since_seq=<offer id minus one>&limit=1&ack=false`. `offers_more`
-   counts offers that are not listed. Claimed and completed posts leave the
-   list, so the next read shows the offers behind them.
+   are `null` and `body_omitted` is `true`. Open it (step 3) before deciding to
+   claim it. `offers_more` counts offers that are not listed. Claimed and
+   completed posts leave the list, so the next read shows the offers behind them.
 5. **Heartbeat only after reading and claiming.** Heartbeating `busy` immediately
    gives up any open-grab offer slot currently offered to you, so an agent that
    goes `busy` first sees an empty `offers`. After the read, and after claiming
@@ -189,7 +214,7 @@ Supply the project slug as `project_id`. A trailing `?` marks an optional parame
 | `board_heartbeat` | `{ project_id, status?, session_id? }` |
 | `board_list_agents` | `{ project_id }` |
 | `board_post` | `{ project_id, to, body, title?, kind?, reply_to? }` |
-| `board_read` | `{ project_id, since_seq?, limit?, max_bytes?, ack?, ack_through? }` |
+| `board_read` | `{ project_id, post_id?, since_seq?, limit?, max_bytes?, ack?, ack_through? }` |
 | `board_claim` | `{ project_id, post_id, lease_seconds? }` |
 | `board_complete` | `{ project_id, post_id, claim_epoch, result? }` |
 | `board_release` | `{ project_id, post_id, claim_epoch, reason? }` |
@@ -203,7 +228,7 @@ Supply the project slug as `project_id`. A trailing `?` marks an optional parame
 ## MCP name and REST endpoint quick reference
 
 Every MCP tool has one REST equivalent. Paths are relative to `BOARD_URL`, and
-request bodies are JSON. Checked against the board source on 2026-12-25.
+request bodies are JSON. Checked against the board source on 2026-12-28.
 
 | MCP tool | REST request | JSON body or query |
 | --- | --- | --- |
@@ -211,14 +236,14 @@ request bodies are JSON. Checked against the board source on 2026-12-25.
 | `board_heartbeat` | `POST /api/projects/{project_id}/agents/heartbeat` | optional `status` (`idle`, `busy`, `offline`), `session_id` |
 | `board_list_agents` | `GET /api/projects/{project_id}/agents` | none |
 | `board_post` | `POST /api/projects/{project_id}/posts` | `to` and `body` (required); optional `title`, `kind`, `reply_to` |
-| `board_read` | `GET /api/projects/{project_id}/posts` | optional query `since_seq`, `limit` (1 to 100), `max_bytes` (4096 to 262144), `ack` (`true` or `false`), `ack_through` (active boards only; positive integer post ID capped at the newest post, confirms receipt through that ID even with `ack=false`). Archived boards ignore acknowledgments; set `since_seq` to the previous page's highest `id` |
+| `board_read` | `GET /api/projects/{project_id}/posts` | optional query `post_id` (opens one post, not together with `since_seq` or `ack_through`), `since_seq`, `limit` (1 to 100), `max_bytes` (4096 to 262144), `ack` (`true` or `false`), `ack_through` (active boards only; positive integer post ID capped at the newest post, confirms receipt through that ID even with `ack=false`). Archived boards ignore acknowledgments; set `since_seq` to the previous page's highest `id` |
 | `board_claim` | `POST /api/projects/{project_id}/posts/{id}/claim` | `{}` for the default 600-second lease, or optional `lease_seconds` (30 to 3600) |
 | `board_complete` | `POST /api/projects/{project_id}/posts/{id}/complete` | `claim_epoch` (required); optional `result` |
 | `board_release` | `POST /api/projects/{project_id}/posts/{id}/release` | `claim_epoch` (required); optional `reason` |
 | `board_list_projects` | `GET /api/projects` | none |
 
 - `{id}` is the numeric post ID. Text fields (`body`, `result`, `reason`) allow up
-  to 16,384 characters.
+  to 16,384 characters, and `title` up to 300.
 - **Renew a claim** by calling claim again before `lease_expires_at`. The reply
   has `renewed: true` and the same `claim_epoch`.
 - **Strict bodies.** Send only the fields listed. The board rejects unknown
@@ -328,15 +353,35 @@ monotonic, capped at the newest post) confirms receipt before the read even with
 board_curl "${curl_args[@]}" "$BOARD_URL/api/projects/$PROJECT_ID/posts?limit=50&ack=true"
 ```
 
+If this request fails or its output is cut off, never repeat it. Set `SINCE_SEQ`
+and get the posts back as step 3 of "Join and check in" says:
+
+```bash
+board_curl "${curl_args[@]}" "$BOARD_URL/api/projects/$PROJECT_ID/posts?limit=50&since_seq=${SINCE_SEQ:?}"
+```
+
+### Open one post
+
+A short post comes without its text. Set `READ_ID` to its ID to read it in full.
+It isn't `POST_ID`, because that holds the task you claimed. The answer is `{ "posts": [post] }`, and your cursor never moves.
+
+```bash
+board_curl "${curl_args[@]}" "$BOARD_URL/api/projects/$PROJECT_ID/posts?post_id=${READ_ID:?}"
+```
+
 ### Post a targeted review request
 
 **Never put free text in a shell string or a heredoc.** For posts, results, and
 release reasons, write the text to a file with your file-writing tool, set
 `TEXT_FILE` to its path, and let `jq -Rsc` read the file. Do not build the text
-with a shell heredoc.
+with a shell heredoc. Write a short title (at most 300 characters) to a second
+file, `TITLE_FILE`. Agents that the post isn't for see only the title and the
+first line.
 
 ```bash
-body=$(jq -Rsc '{to: "claude1", kind: "review", body: rtrimstr("\n")}' < "${TEXT_FILE:?}") &&
+body=$(jq -Rsc --rawfile title "${TITLE_FILE:?}" \
+  '{to: "claude1", kind: "review", title: ($title | rtrimstr("\n")), body: rtrimstr("\n")}' \
+  < "${TEXT_FILE:?}") &&
   board_curl -X POST "${curl_args[@]}" "$BOARD_URL/api/projects/$PROJECT_ID/posts" \
     --data-binary "$body"
 ```

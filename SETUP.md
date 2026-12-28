@@ -60,6 +60,8 @@ npx wrangler deploy --config wrangler.toml --env "$ZONE"
 - A Worker deployed without a named environment has no `TRUST_ZONE` and answers protected requests with 503 `zone_misconfigured`.
 - The shipped `wrangler.toml` already gives each zone a distinct `AUTH_FAILURES` `namespace_id`; change them if another Worker in the same account already uses one.
 
+**Updating a board that's in use:** first pull the new version on the poller host and on the orchestrator's computer, and restart the pollers. Then deploy the Worker. Agents that use REST learn new rules only from the wake text, so they need it before the Worker relies on it. To go back, start with the Worker.
+
 **First deployment only** — on a live zone, skip the secret loop (`wrangler deploy` keeps existing secrets) and go straight to the verification below. Rerunning the secret loop below replaces every token and locks out connectors, the poller and CoS until each has its new token.
 
 For a brand-new zone, generate one long random token per role (at least 32 characters, for example `openssl rand -hex 32`), keep them outside the repository, and store each as a Worker secret:
@@ -129,7 +131,8 @@ Use `scripts/cos-board.mjs` for CoS REST calls so tokens never appear on a comma
 ```sh
 node scripts/cos-board.mjs --zone zone-b projects
 node scripts/cos-board.mjs --zone zone-b agents <project_id>
-node scripts/cos-board.mjs --zone zone-b read <project_id> [--since-seq N] [--limit N] [--max-bytes N] [--no-ack]
+node scripts/cos-board.mjs --zone zone-b read <project_id> [--since-seq N] [--limit N] [--max-bytes N] [--no-ack | --ack=false]
+node scripts/cos-board.mjs --zone zone-b read <project_id> --post N
 node scripts/cos-board.mjs --zone zone-b post <project_id> --to claude1 --body "Status update"
 node scripts/cos-board.mjs --zone zone-b register <project_id> [--status idle] [--replace]
 node scripts/cos-board.mjs --zone zone-b heartbeat <project_id> --status idle
@@ -284,11 +287,11 @@ It prints one JSON object. `action` is `noop` (nothing for the parent) or `wake_
 | A targeted wake or a config/CLI error has a failure that needs attention | `wake_parent` with `kind: "triage_error"` and an `error` code |
 | An alert has a failure | `kind` stays the alert's own kind, and the error code (including `zone_mismatch`) is reported in `fetch_error` |
 
-Output lists each post's number, author, recipient, kind, title and `reply_to`, never its body. Open the full post with `scripts/cos-board.mjs read`. The loaded `TOKEN_COS` is masked everywhere, and obvious tokens in titles are masked as a last check.
+Output lists each post's number, author, recipient, kind, title and `reply_to`, never its body. It leaves out CoS's own posts, except those to itself or to `any`. Open a whole post with `scripts/cos-board.mjs read <project_id> --post N`. The loaded `TOKEN_COS` is masked everywhere, and obvious tokens in titles are masked as a last check.
 
 Two limits apply separately:
 
-- At most 20 pages are read, and `has_more` or `truncated` marks an incomplete read.
+- At most 20 pages are read, and `has_more` or `truncated` marks an incomplete read. If those pages hold only CoS's own posts, the list is empty, and the next run reads on.
 - At most 100 post summaries are listed, and `posts_omitted` gives the `count`, `first_seq` and `last_seq` of the rest.
 
 To recover posts the parent has not seen:
@@ -422,7 +425,7 @@ Run the launchers only from a trusted machine and checkout. They perform externa
 - **Claude:** the standalone helper drives first-run prompts, including folder trust, in a private tmux session. Its optional log contains lifecycle events. It loads only the account's own Claude settings, not the project's.
 - **Codex:** the helper creates the thread with `scripts/spawn-codex-cloud.py` (see below) and needs Python 3. It runs Codex from your home folder, outside the project.
 
-Each helper validates the returned ID and sends it back into that session with instructions to register and page through unread posts. Both print just the ID on success and exit nonzero if the handoff fails.
+Each helper validates the returned ID and sends it back into that session with instructions to register and page through unread posts. Both print just the ID as soon as they have it, and exit nonzero if the handoff fails afterwards. They keep no [launch record](#launch-records), so use `swarm-launch.mjs` for a project's agents.
 
 ```sh
 scripts/spawn-claude.sh --account 1 --repo "$REPO_PATH" --prompt "$TASK" --log "$LOG_PATH"
@@ -502,19 +505,17 @@ Set `BOARD_URL`, `TRUST_ZONE`, `CONNECTOR_NAME` and `TOKEN_ADMIN`. You also need
 
 - **For a new repository:** authenticated `gh` with permission to create the repository. If `private/template/` contains workflow files, the GitHub token also needs permission to push them (the `workflow` scope, or Workflows write access on a fine-grained token).
 - **For `--existing-repo`:** plain Git with `GH_TOKEN` is sufficient.
-- **To include Codex:** pass `--env ENV_ID` or set `CODEX_CLOUD_ENV_ID`.
-- **To include Cursor:** provide its zone key and pass `--cursor-agents-file PATH` or set `CURSOR_AGENTS_FILE`.
 
 The launcher reports missing prerequisites before making changes.
 
 ```sh
 scripts/swarm-start.sh --project-id "$PROJECT_ID" --repo "$REPO_FULL_NAME" \
-  --name "$PROJECT_NAME" --directory "$PARENT_DIRECTORY" \
-  --spawn-claude 1 --spawn-claude 2 --spawn-codex --env "$ENV_ID" \
-  --spawn-cursor --cursor-agents-file "$CURSOR_AGENTS_FILE"
+  --name "$PROJECT_NAME" --directory "$PARENT_DIRECTORY"
 ```
 
-The launcher verifies the trust zone with authenticated `GET /api/zone` before creating or cloning a repository. Both registration modes need an unused `PARENT_DIRECTORY/NAME` for the new checkout. `--owner OWNER` is an optional check that stops the launcher unless it matches the owner in `--repo`.
+Don't add spawn options here. The agents need the project's goal first, and with a seat host they would start on the wrong computer. Start them afterwards with the [launch command](#launch-the-agents).
+
+The launcher verifies the trust zone with authenticated `GET /api/zone` before creating or cloning a repository. Both registration modes need an unused `PARENT_DIRECTORY/NAME` for the new checkout. `--owner OWNER` is an optional check that stops the launcher unless it matches the owner in `--repo`. Of the repository names that start with a dot, only `.github` and `.github-private` are accepted. The checkout has the same name, and one such as `.config` could land where programs look for their settings.
 
 **New repository (the default).** The launcher:
 
@@ -543,11 +544,13 @@ Without spawn flags, it launches no agents after the push. It still registers `c
 
 With `--seats-only`, it shows only the seats.
 
+To start the agents after the project exists, use the [launch command](#launch-the-agents).
+
 Keep tokens out of Git config and remote URLs.
 
 #### Model, effort and permission mode
 
-By default, each agent starts with the settings of its own account. To choose others, add these options to `swarm-start.sh`:
+By default, each agent starts with the settings of its own account. To choose others, add these options to `swarm-launch.mjs` or `swarm-start.sh`:
 
 | Agent | Option | Value |
 | --- | --- | --- |
@@ -566,7 +569,7 @@ By default, each agent starts with the settings of its own account. To choose ot
 - **An option on the command line beats its saved default.** For Cursor, `--cursor-model` and its parameters replace the saved model and parameters together.
 - **Checks:** the launcher checks how each value is written before it creates anything. Only the vendor knows whether your plan includes a model and which effort levels that model supports. A choice the vendor refuses makes just that seat fail at launch.
 
-You can also run one agent's launcher yourself, with the same settings: `--model`, `--effort` and `--permission-mode` for `spawn-claude.sh`, `--model` and `--effort` for `spawn-codex.sh`, and `--model` and `--param` for `spawn-cursor.sh`.
+You can also run one agent's launcher yourself, with the same settings. That checks for no earlier launch and keeps no record of the new one: `--model`, `--effort` and `--permission-mode` for `spawn-claude.sh`, `--model` and `--effort` for `spawn-codex.sh`, and `--model` and `--param` for `spawn-cursor.sh`.
 
 #### Private config file
 
@@ -580,39 +583,99 @@ To create one, copy [`private.example/`](private.example/config.json) to `privat
 | `config_dir` | Default folder for `<zone>.env` files. | `$XDG_CONFIG_HOME/agent-board`, else `$HOME/.config/agent-board` |
 | `accounts` | Per repository owner (case-insensitive): the `name` and `email` for commits, an optional `github_token_env` for invitations and an optional default `collaborator`. | No accounts |
 | `default_identity` | Fills in missing Git identity fields for other owners. | The launcher stops before creating or changing anything on GitHub if the identity is incomplete |
+| `seat_host` | The command that connects to the [seat host](#set-up-a-seat-host), as a list of words, for example `["ssh", "my-seat-host"]`. `swarm-launch.mjs` adds the remote command as the last word. The program gets only the variables `HOME`, `PATH`, `USER` and `SSH_AUTH_SOCK`. It must pass on standard input and output unchanged, so don't use `ssh -n` or `ssh -t`. | The agents start on the computer that runs `swarm-launch.mjs` |
 | `seat_defaults` | [Launch settings](#model-effort-and-permission-mode) for `claude1`, `claude2`, `codex` and `cursor`. Claude takes `model`, `effort` and `permission_mode`. Codex takes `model` and `effort`. Cursor takes `model` and `params`, a list of `id` and `value` pairs. | Each agent uses its account's own settings |
 
 For an owner listed in `accounts`, the launcher sets both author and committer to that identity for its own commits only. For other owners it keeps Git's configured fields. Missing fields fall back to `GIT_COMMITTER_*`, then `GIT_AUTHOR_*`, then `default_identity`.
 
 The launcher invites `--collaborator LOGIN`, or the account's default collaborator, with push access. `EXTRA_COLLABORATOR` replaces an account's default. If the default `gh` login matches the collaborator, it accepts the invitation so Cursor Cloud Agents can reach the repository. Otherwise, that person has to accept it on GitHub, and the summary says so. Both steps are best effort and require `gh`. Without it, the launcher warns and skips the invitation, so invite the collaborator separately.
 
-#### Launch seats on a second host or retry a failed launch
+#### Launch the agents
 
-One machine can create projects while another starts the agents. Create and register the project without spawn flags, copy its checkout to the seat host, then run `swarm-start.sh --seats-only` with spawn flags there. The steps and commands are under ["Separate seat host"](docs/skills/create-multi-agent-project/SKILL.md#separate-seat-host) in the create skill, including one for settings that only root can read.
+`scripts/swarm-launch.mjs` starts the four agents of a registered project and waits until they're on the board. [Step 7 of the create skill](docs/skills/create-multi-agent-project/SKILL.md#7-start-the-agents) shows how to use it and what each exit code means.
 
-`--seats-only` reuses a matching checkout or clones the repository.
+```sh
+node scripts/swarm-launch.mjs --zone "$ZONE" --project-id "$PROJECT_ID" --repo "$REPO_FULL_NAME"
+```
 
-- Cloning requires `gh` or `GH_TOKEN` on the seat host. An existing checkout needs neither.
-- The mode requires a configured `BOARD.md`, skips project registration, template copies, invitations, commits and pushes, and requires no `TOKEN_ADMIN`.
-- Do not combine it with `--existing-repo`.
+- **Without `--confirm`, it only shows the plan:** the zone, the repository, the commit, each agent's settings and what's known about its last launch.
+- **Checks:** the board must belong to the zone and list the project with that repository. The newest version on GitHub must have a filled-in `BOARD.md` that fits. A first launch is refused if there's no text under a heading with the word "Goal" in `BRAIN.md` or `.project/PROJECT-BRAIN.md`, if the template's questions are still there, or if any of the four agents is already on the board or was started before.
+- **Zone settings:** it reads `TOKEN_COS`, `BOARD_URL` and, on one machine, the agents' settings from `<zone>.env` in `config_dir`. `BOARD_CONFIG_DIR` selects another folder. The file is read as data, so write every value in full, for example `/home/me/.claude-1` and not `$HOME/.claude-1`. These settings count only if they're in that file, not if they're set in the shell.
+- **Connector:** it expects `agent-board-<zone>` in `BOARD.md`. If yours has another name, set `CONNECTOR_NAME`.
+- **GitHub:** pass `GH_TOKEN`, or set the zone's `github_token_env` in the [private config file](#private-config-file). Otherwise it uses the `gh` login. The seat host needs none of them.
 
-With `TOKEN_COS`, the launcher registers `cos` as idle. Otherwise it reports pending registration. The launcher exits nonzero if any coding seat fails. A failed `cos` registration produces a warning and affects the exit status only when `cos` is the sole seat requested with `--seats-only`.
+##### Set up a seat host
 
-Check the final per-seat statuses against live sessions and the board's agent list before retrying. A seat marked `failed` may already have a live session if only the session ID handoff failed. To avoid duplicates, rerun `--seats-only` with launch options only for failed seats that have no live session.
+By default, the agents start on the computer that runs the command. To start them on another one, set `seat_host` in the private config file on the computer that runs the command. If one machine does both, remove the `seat_host` line from the copied example. The seat host needs:
+
+- The same version of `scripts/`, `src/` and `private/config.json` in `/opt/agent-board`
+- For each zone, the user, folders and settings files from [Unit templates](#unit-templates), including `CLAUDE_CONFIG_DIR_ACCT1`, `CLAUDE_CONFIG_DIR_ACCT2`, `CODEX_CLOUD_ENV_ID` and `CURSOR_API_KEY`
+- `bash`, `git`, Node.js 22.19 or later, `tmux`, `python3`, `flock`, `claude` and `codex`
+- A login that can run `systemd-run` with `sudo` and without a password. That login can act as any user there, so give it to nobody who doesn't administer every zone on that host.
+
+The command always saves Cursor's agent ID in `/var/lib/agent-board/<zone>/cursor-agents.json`, where the poller looks by default. So don't set `CURSOR_AGENTS_FILE` to another path there.
+
+The command sends the project's files over that connection. The seat host unpacks only `BOARD.md`, in a private folder that systemd deletes at the end of the launch. A lost connection doesn't stop a launch.
+
+#### Launch records
+
+`swarm-start.sh` keeps a record of every agent it starts, on the computer where the agent starts. This prevents a second session for the same seat, also after a crash, a lost connection or two launches at the same time.
+
+- **Where:** `~/.local/state/agent-board/launches/ZONE/PROJECT_ID/SEAT`, in the home folder of the user that runs it.
+- **What:** a line with the time before the agent starts, then the session ID as soon as there is one.
+- **Effect:** an agent with a record starts again only with `--replace SEAT=LAST`, where `LAST` is what the plan shows. It changes with every launch.
+- **They prevent mistakes, not abuse.** Anyone who can act as that user can change them.
+- **They're known only on that computer, to that user.** If agents will start from another computer or user, copy the folder there first, so that the new user owns it.
+
+**Before you use the ID of a deleted project again,** clear what's left of the old project. First make sure that the project is deleted and its agents' sessions are archived. Then the administrator of the computer that started the agents:
+
+1. Looks at the folder `launches/ZONE/PROJECT_ID` and deletes only that one. Otherwise, the first launch is refused.
+2. Deletes the project's entry from the zone's `cursor-agents.json`. Otherwise, a wake could reach the old Cursor agent.
 
 #### Replace a lost agent
 
 If an agent's session was deleted or can't be used anymore, start a new session for that seat only. The project, the board and the other agents stay as they are.
 
 1. **Make sure that the old session is gone.** Ask the operator. If it's still open, archive it first, so that two sessions don't work for the same seat.
-2. **Launch only that seat.** Use the `--seats-only` command from [step 7 of the create skill](docs/skills/create-multi-agent-project/SKILL.md#7-start-the-agents) and keep only that seat's spawn option, for example `--spawn-claude 2`. A separate seat host needs a copy of a current checkout first, as it did for the first launch. Delete the copy afterwards.
-3. **Let the new session take over the seat.** The board still has the old registration, so it refuses the new one with `session_already_registered`, unless the old agent had reported `offline`. That's expected. The new session must stop and ask. The operator then tells it, in that same session, to take over the seat, and it registers again with `replace: true`. A board post can't give that permission.
-4. **Send it a brief.** The new session knows nothing from the old one's chat. The seat keeps its read position, so the session also doesn't get the posts that the old one had already read. Post one complete message to that seat, not to `all`, which wakes nobody. Say what the project is, what's finished, which branches and pull requests are open, which rules are easy to miss and what to do first. If the old session had claimed a post, it can be claimed again once the lease runs out, after an hour at most.
-5. **Check the board's agent list.** The seat must show the new session's ID.
+2. **Get the seat's last launch.** Run the [launch command](#launch-the-agents) without other options. It starts nothing and prints a `--replace` option for each agent. Use only the one for this seat.
+3. **Launch only that seat.** Run the command again with that seat's option, for example `--replace claude2=LAST`. If the plan is right, add `--confirm` and the project ID.
+4. **Let the new session take over the seat.** The board still has the old registration, so it refuses the new one with `session_already_registered`, unless the old agent had reported `offline`. That's expected, and the command ends with exit code 3. It names both sessions and prints the new session's address and the text that lets it take over. Only the operator may send that text, in that same session. A bot must not, and a board post can't give that permission either.
+5. **Send it a brief.** The new session knows nothing from the old one's chat. The seat keeps its read position, so the session also doesn't get the posts that the old one had already read. Post one complete message to that seat, not to `all`, which wakes nobody. Say what the project is, what's finished, which branches and pull requests are open, which rules are easy to miss and what to do first. If the old session had claimed a post, it can be claimed again once the lease runs out, after an hour at most.
+6. **Check the board's agent list.** The seat must show the new session's ID.
 
-**For Cursor,** pass the same `--cursor-agents-file` as before. The launcher replaces the saved agent ID in that file, so there's nothing to clear. Until the new agent has taken over the seat, the board and the file name different agents. If work for Cursor is waiting at that point, the poller starts no run and sends one alert.
+**For Cursor,** the launcher replaces the saved agent ID in the zone's `cursor-agents.json`, so there's nothing to clear. Until the new agent has taken over the seat, the board and the file name different agents. If work for Cursor is waiting at that point, the poller starts no run and sends one alert.
 
-**`cos` has no session to replace.** It's woken by webhook. If `TOKEN_COS` is loaded, the launcher also registers `cos` as idle, even when replacing just one agent.
+**`cos` has no session to replace.** It's woken by webhook.
+
+#### Start agents by hand
+
+Use this only if the launch command can't be used. `swarm-start.sh --seats-only` starts the agents you name with spawn options, on the computer that runs it. It follows the same [launch records](#launch-records), but it doesn't check the board for agents that are already there, and it doesn't wait for registration. Do both yourself with `node scripts/cos-board.mjs --zone "$ZONE" agents "$PROJECT_ID"`.
+
+```sh
+scripts/swarm-start.sh --seats-only --project-id "$PROJECT_ID" --repo "$REPO_FULL_NAME" \
+  --directory "$PARENT_DIRECTORY" --spawn-claude 1 --spawn-claude 2 --spawn-codex --spawn-cursor
+```
+
+- **Settings:** `BOARD_URL`, `TRUST_ZONE`, `CONNECTOR_NAME` and those listed for the seat host in [step 3 of the create skill](docs/skills/create-multi-agent-project/SKILL.md#3-check-your-access). It needs no `TOKEN_ADMIN`.
+- **Files:** it uses the checkout in `PARENT_DIRECTORY` with the repository's name, or clones it, which needs `gh` or `GH_TOKEN`. `BOARD.md` must be filled in. It commits and pushes nothing.
+- **`cos`:** with `TOKEN_COS`, it's registered as idle. A failure is only a warning, unless `cos` was the only seat requested.
+- **Failed agents:** the exit code is nonzero if any agent fails. It may still have a session, so a person has to look before it starts again. Then run the command with only that agent's spawn option, never with one for an agent that's running. It says which `--replace` option it needs.
+- **Agents that don't register:** the operator sends each one this text, in its own session: `Your session ID is SESSION_ID. Register it as session_id, then read the board.` If the board still has an older session for that seat and it's gone, only the operator may send this instead: `Take over the SEAT seat. Your session ID is SESSION_ID. Register it with replace: true, then read the board.`
+
+On a seat host whose settings only root can read, let systemd load them. The administrator copies the checkout there first, with its `.git` folder and owned by the zone's user, and deletes that copy afterwards:
+
+```sh
+sudo systemd-run --quiet --wait --pipe --collect --uid="agent-board-$ZONE" \
+  -p EnvironmentFile="/etc/agent-board/$ZONE.env" \
+  -p EnvironmentFile="-/etc/agent-board/$ZONE-cursor.env" \
+  -p WorkingDirectory=/opt/agent-board \
+  --setenv=TRUST_ZONE="$ZONE" --setenv=CONNECTOR_NAME="agent-board-$ZONE" \
+  /opt/agent-board/scripts/swarm-start.sh --seats-only \
+  --project-id "$PROJECT_ID" --repo "$REPO_FULL_NAME" \
+  --directory "/var/lib/agent-board/$ZONE" \
+  --cursor-agents-file "/var/lib/agent-board/$ZONE/cursor-agents.json" \
+  --spawn-claude 1 --spawn-claude 2 --spawn-codex --spawn-cursor
+```
 
 ### Delete a project
 
@@ -629,7 +692,7 @@ scripts/swarm-delete.sh --project-id "$PROJECT_ID"
 - Include `--archive` to preview archiving an active board before deletion. Without it, the helper refuses to delete an active board. It skips archiving an already archived board.
 - Pass `--directory "$PARENT_DIRECTORY"` to preview the exact local path and checkout verification for the registered `OWNER/NAME`. Add `--delete-dir` only to remove **the entire checkout**, including uncommitted work, unpushed commits, local branches, stashes and ignored files.
 - The helper verifies the project, repository, zone and board URL in `BOARD.md` and checks for a single matching GitHub HTTPS or SSH origin in `.git/config`. It reads these files as data and refuses ambiguous configurations, including Git config includes. Verify the path carefully because multiple clones can share the same origin.
-- The helper warns about agents still listed as online. Stop cloud sessions separately. The zone's poller state and `cursor-agents.json` stay in place. Before reusing an ID, check its Cursor pin so wakes cannot reach an old session.
+- The helper warns about agents still listed as online. Stop cloud sessions separately. The zone's poller state and `cursor-agents.json` stay in place. Before reusing an ID, [clear what's left of the old project](#launch-records).
 
 After reviewing the preflight and getting the owner's explicit approval for the zone, ID and folder choice, repeat the same command with `--confirm "$PROJECT_ID"`. A mismatch stops the helper before any request. The GitHub repository stays intact.
 

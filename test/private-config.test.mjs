@@ -56,6 +56,7 @@ test("invalid private configs are refused", t => {
     { accounts: [{ ...account, owners: ["a/b"] }] }, { accounts: [{ ...account, name: "two\nlines" }] },
     { accounts: [{ ...account, email: "" }] }, { accounts: [{ ...account, collaborator: "not a login" }] },
     { accounts: [{ ...account, github_token_env: "A B" }] }, { default_identity: { name: "N" } }, { config_dir: "relative" },
+    { seat_host: "ssh host" }, { seat_host: [] }, { seat_host: ["-x"] }, { seat_host: ["ssh", 1] }, { seat_host: ["ssh", "a\nb"] },
     ...[
       [], { cos: {} }, { constructor: {} }, { claude1: null }, { claude1: { mode: "plan" } }, { claude1: { params: [] } },
       { codex: { permission_mode: "auto" } }, { codex: { model: "two words" } }, { codex: { model: "--config" } }, { codex: { effort: 1 } },
@@ -76,6 +77,7 @@ test("invalid private configs are refused", t => {
 test("the published example config is valid and shows every supported setting", () => {
   const env = { BOARD_PRIVATE_CONFIG: resolve("private.example/config.json") };
   assert.equal(loadPrivateConfig(env).config_dir, "/home/example/.config/agent-board");
+  assert.deepEqual(loadPrivateConfig(env).seat_host, ["ssh", "example-seat-host"]);
   const { status, stdout } = cli(resolve("scripts/private-config.mjs"), ["zone-b", "example-org"], env);
   assert.equal(status, 0);
   // One line for each setting the launchers read. None is empty.

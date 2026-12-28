@@ -229,6 +229,50 @@ test("late CoS mentions in titles and full bodies displace unrelated posts in se
   assert.equal(result.truncated, undefined);
 });
 
+test("a mention in the first line of a shortened post still counts", async t => {
+  // Two short posts on the first page, and room for only one of them beside the mail for cos.
+  const short = { ...post, body: null, body_omitted: true, first_line: "text" };
+  const rows = [{ ...short, id: 1 }, { ...short, id: 2, first_line: "@cos please check" },
+    ...Array.from({ length: 99 }, (_, i) => ({ ...post, id: i + 3, to: "cos" }))];
+  const { run } = await board(t, ({ query }) => {
+    const remaining = rows.filter(row => row.id > Number(query.since_seq ?? 0));
+    return { posts: remaining.slice(0, 50), has_more: remaining.length > 50 };
+  });
+  const result = await run(targeted);
+  assert.deepEqual([result.posts.length, result.posts[0].seq], [100, 2]);
+  assert.deepEqual(result.posts_omitted, { count: 1, first_seq: 1, last_seq: 1 });
+});
+
+test("cos's own posts are neither listed nor counted, except those to itself and to any", async t => {
+  const own = (id, to) => ({ ...post, id, author: "cos", to, body: null, body_omitted: true, first_line: "text" });
+  const pages = [[own(1, "claude1"), own(2, "all")], [own(3, "cos"), own(4, "any"), { ...post, id: 5 }], [own(6, "codex")]];
+  const { calls, run } = await board(t, ({ query }) => {
+    const page = pages.findIndex(rows => rows[0].id > Number(query.since_seq ?? 0));
+    return { posts: pages[page], has_more: page < 2 };
+  });
+  const result = await run(targeted);
+  assert.deepEqual([result.post_count, result.posts.map(p => p.seq)], [3, [3, 4, 5]]);
+  // Paging continues after the last post of the page, also if it isn't listed.
+  assert.deepEqual(calls.map(call => call.query.since_seq), [undefined, "2", "5"]);
+  assert.deepEqual((await run({ ...targeted, kind: "escalation" })).posts.map(p => p.seq), [3, 4, 5]);
+  const { run: quiet } = await board(t, () => ({ posts: pages[0], has_more: false }));
+  assert.equal((await quiet(targeted)).reason, "no_unread_posts");
+  // If they fill every page that the triage reads, mail for cos can still be waiting.
+  const { calls: full, run: busy } = await board(t, (_, count) => ({ posts: [own(count, "codex")], has_more: true }));
+  const waiting = await busy(targeted);
+  assert.equal(full.length, 20);
+  assert.deepEqual([waiting.action, waiting.summary, waiting.has_more, waiting.truncated, waiting.post_count],
+    ["wake_parent", "More unread board posts remain.", true, true, 0]);
+});
+
+test("a page that comes twice is an error, also if it holds only cos's own posts", async t => {
+  for (const row of [post, { ...post, author: "cos" }]) {
+    const { calls, run } = await board(t, () => ({ posts: [row], has_more: true }));
+    const result = await run(targeted);
+    assert.deepEqual([result.kind, result.error, calls.length], ["triage_error", "invalid_response", 2]);
+  }
+});
+
 test("over 100 direct posts keep the triggering post and the newest work within the summary cap", async t => {
   const { run } = await board(t, ({ query }) => {
     const start = Number(query.since_seq ?? 0);

@@ -1,5 +1,6 @@
 {
   "config_dir": "/home/example/.config/agent-board",
+  "seat_host": ["ssh", "example-seat-host"],
   "zones": {
     "zone-a": {},
     "zone-b": { "github_token_env": "EXAMPLE_ZONE_GITHUB_TOKEN" }

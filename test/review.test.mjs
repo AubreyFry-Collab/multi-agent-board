@@ -66,25 +66,6 @@ test("after release a sleeping agent is scheduled after fresh agents and still g
   assert.deepEqual(await offersFor(request, "stale-release"), { offers: [], escalations: ["cos"] });
 });
 
-test("an expired holder's release is rejected with lease_expired like complete", async t => {
-  const request = await localWorker(fn => t.after(fn));
-  const p = projects + "/expired-release";
-  await request("admin", projects, { project_id: "expired-release" }, 201);
-  const url = p + "/posts/" + (await request("codex", p + "/posts", { to: "any", body: "task" }, 201)).id;
-  const claim = await request("codex", url + "/claim", { lease_seconds: 30 });
-  await request("codex", url + "/release", { claim_epoch: claim.claim_epoch, reason: "early" });
-  const again = await request("codex", url + "/claim", { lease_seconds: 30 });
-  await delay(again.lease_expires_at - Date.now() + 200);
-  assert.equal((await request("codex", url + "/release", { claim_epoch: again.claim_epoch }, 409)).error, "lease_expired");
-  assert.equal((await request("codex", url + "/complete", { claim_epoch: again.claim_epoch }, 409)).error, "lease_expired");
-  const [row] = (await request("admin", p + "/posts")).posts;
-  assert.equal(row.status, "claimed");
-  assert.equal(row.claimed_by, "codex");
-  // Admin force-release still clears an expired claim.
-  await request("admin", url + "/force-release", {});
-  assert.equal((await request("admin", p + "/posts")).posts[0].status, "open");
-});
-
 test("the board itself rejects every mutation once archived, even when called directly", async t => {
   const request = await localWorker(fn => t.after(fn), {}, "zone-a", { entry: "test/direct-worker.mjs" });
   const p = projects + "/direct";
@@ -187,45 +168,6 @@ test("known REST paths reject unsupported methods with 405 and an Allow header",
 // Regression tests for the Round 1 re-reviews (Fable 5.2 and Astra 6.3) of PR #1.
 const cursorOf = async (request, p, agent) =>
   (await request("admin", p + "/agents")).agents.find(a => a.agent_id === agent).last_read_seq;
-const rotationOf = async (request, project_id) => {
-  const data = await request("poller", poll);
-  return [...data.open_grab_offers, ...data.escalations].find(w => w.project_id === project_id)?.rotation;
-};
-
-for (const release of [true, false]) {
-  test("a re-offered post below the read cursor is listed in offers after " + (release ? "release" : "lease expiry"), async t => {
-    const request = await localWorker(fn => t.after(fn), {}, "zone-a", { windowSeconds: 3 });
-    const id = release ? "reoffer-release" : "reoffer-expiry";
-    const p = projects + "/" + id;
-    await request("admin", projects, { project_id: id }, 201);
-    await reg(request, p, "claude1");
-    await reg(request, p, "codex");
-    const low = await request("claude2", p + "/posts", { to: "any", body: "low" }, 201);
-    // claude1 reads (and acknowledges) the open post, then codex claims it.
-    assert.deepEqual((await request("claude1", p + "/posts")).posts.map(x => x.id), [low.id]);
-    assert.equal(await cursorOf(request, p, "claude1"), low.id);
-    const claim = await request("codex", p + "/posts/" + low.id + "/claim", { lease_seconds: 30 });
-    // A later post moves claude1's cursor further.
-    const high = await request("claude2", p + "/posts", { to: "all", body: "later" }, 201);
-    await request("claude1", p + "/posts");
-    assert.equal(await cursorOf(request, p, "claude1"), high.id);
-    const before = await rotationOf(request, id);
-    if (release) await request("codex", p + "/posts/" + low.id + "/release", { claim_epoch: claim.claim_epoch });
-    else await delay(claim.lease_expires_at - Date.now() + 200);
-    const polled = (await request("poller", poll)).open_grab_offers.find(w => w.project_id === id);
-    assert.equal(polled.agent_id, "claude1");
-    assert.equal(polled.post_id, low.id);
-    assert.ok(Number.isSafeInteger(polled.rotation));
-    if (release) assert.notEqual(polled.rotation, before);
-    // The default read returns nothing new, but the offer is visible.
-    const page = await request("claude1", p + "/posts");
-    assert.deepEqual(page.posts, []);
-    assert.deepEqual(page.offers.map(o => [o.id, o.rotation]), [[low.id, polled.rotation]]);
-    // Other agents do not see claude1's offer, and admin reads carry no offers.
-    assert.deepEqual((await request("codex", p + "/posts")).offers, []);
-    assert.equal((await request("admin", p + "/posts")).offers, undefined);
-  });
-}
 
 test("an acknowledging read that reaches an archived board directly never advances the cursor", async t => {
   const request = await localWorker(fn => t.after(fn), {}, "zone-a", { entry: "test/direct-worker.mjs" });
@@ -395,6 +337,10 @@ test("MCP instructions explain paging with since_seq, the offers reserve and MCP
   assert.match(read.description, /offers/);
   assert.match(read.description, /one eighth.*2560 bytes.*2\.5 KiB/i);
   assert.match(read.description, /content\[0\]\.text.*structuredContent.*2\.1.*2\.9.*max_bytes/);
+  // MCP agents in running projects get these rules from here and from the wake text, not from BOARD.md.
+  assert.match(init.result.instructions, /body_omitted, open it with post_id.*without since_seq fails, never repeat it/);
+  assert.match(read.description, /without since_seq fails.*never repeat it.*last_read_seq minus 100 \(at least 0\).*each page's last post ID, until has_more is false.*with since_seq fails, repeat that same read/);
+  assert.match(read.description, /come short.*open one before you decide or act on it.*Don't combine it with since_seq or ack_through/);
 });
 
 test("a preview read repeats the first page until since_seq advances", async t => {

@@ -187,13 +187,16 @@ def stop_child(pid, fd):
                 return
 
 
-def session_id(raw):
-    """Return the ID that Codex printed after its first turn ended and the TUI closed, or None."""
+def last_lines(raw):
+    """Return what Codex printed after its first turn ended and the TUI closed, or None before that."""
     done = TURN_DONE.search(raw)
     closed = raw.find(TUI_CLOSED, done.end()) if done else -1
-    if closed < 0:
-        return None
-    ids = SESSION_ID.findall(CONTROL_CODES.sub(b"", raw[closed:]))
+    return raw[closed:] if closed >= 0 else None
+
+
+def session_id(raw):
+    """Return the ID that Codex printed when it closed, or None."""
+    ids = SESSION_ID.findall(CONTROL_CODES.sub(b"", last_lines(raw) or b""))
     return ids[-1].decode("ascii").lower() if ids else None
 
 
@@ -224,6 +227,7 @@ def spawn(args):
         try:
             if home and os.path.isdir(home):
                 os.chdir(home)
+            os.closerange(3, 256)  # For example the launch lock of swarm-start.sh.
             os.execve(codex, command, env)
         finally:
             os._exit(127)
@@ -234,6 +238,7 @@ def spawn(args):
     started = time.time()
     finished = None
     quitting = None
+    asked_again = False
     failure = None
     try:
         while True:
@@ -259,12 +264,13 @@ def spawn(args):
                 except OSError:
                     pass
                 quitting = time.time()
-            elif quitting is not None and time.time() - quitting > 5 and not session_id(raw):
+            elif quitting is not None and not asked_again and now - quitting > 5 and last_lines(raw) is None:
+                # Send one extra interrupt, but only while the TUI is still open.
+                asked_again = True
                 try:
                     os.write(fd, b"\x03")
                 except OSError:
                     pass
-                quitting = time.time() + 15  # send only one extra interrupt
             if child_exited(pid)[0] and not data:
                 break
     finally:

@@ -39,7 +39,12 @@ function harness(request) {
       harness: id.startsWith("claude") ? "claude" : id,
       session_id: id === "codex" ? crypto.randomUUID() : "session_test", status: "idle",
     }),
-    post: (p, to, body = "untrusted text", extra = {}) => request("codex", p + "/posts", { to, body, ...extra }, 201),
+    // The answer has the length of the stored text instead of the text. Give the whole row back.
+    async post(p, to, body = "untrusted text", extra = {}) {
+      const { body_chars, ...row } = await request("codex", p + "/posts", { to, body, ...extra }, 201);
+      assert.equal(body_chars, body === big.surrogate ? 3 * body.length : body.length);
+      return { ...row, body };
+    },
     cursor: async (p, agent) =>
       (await request("admin", p + "/agents")).agents.find(a => a.agent_id === agent).last_read_seq,
     woken: async (project_id, agent) => (await request("poller", poll)).targeted
