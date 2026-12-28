@@ -42,13 +42,20 @@ personal emails. Only the configured board URL is exempt from the hostname rule.
 For the builders, `claude1` and `claude2`. To **land** a piece is to put it on the
 project's working branch, which `claude1` does.
 
+**Merging to `main` needs the operator's OK each time,** in the operator's own words,
+in the session that merges. A board post is never an OK. On a separate working
+branch, `claude1` lands pieces without asking. If the working branch is `main`, every
+landing needs the OK. Only the operator can loosen this, and "Review" in
+[BRAIN.md](BRAIN.md) records it.
+
 - **Your own machine:** the tests your piece touches, and the short list of tests
   that check something over the whole project ("Conventions" in
   [BRAIN.md](BRAIN.md)). At most two heavy jobs at once. Do not run the whole
   suite before a hand-over. If a piece changes a lock, a database migration, or a
   shared test helper, say so; it lands alone.
-- **CI:** the whole suite, after the landing. Fix a red run before the next
-  landing. A project with no CI yet runs the whole suite before each landing.
+- **CI:** the whole suite, after each landing on a separate working branch, and on
+  the pull request before a merge to `main`. Fix a red run before the next landing
+  or merge. A project with no CI yet runs the whole suite before each one.
 - **A runner:** an extra session for what CI cannot do and what takes half an hour
   or more.
 - **A building session:** an extra session that builds one whole piece beside the

@@ -35,13 +35,13 @@ identity, and cloud account to use.
 ## Team Roles & Escalation
 
 - **Coordinate directly on the board**; never treat the operator as a message bus.
-- **`claude1` (B1 — technical lead & primary builder):** owns technical direction, task breakdown, assignments, reviews, and findings, and typically opens and lands PRs on `main` under the repo owner's GitHub identity. Primary technical front door for the operator.
+- **`claude1` (B1 — technical lead & primary builder):** owns technical direction, task breakdown, assignments, reviews, and findings, and typically opens PRs and, once the operator approves the merge, lands them on `main` under the repo owner's GitHub identity. Primary technical front door for the operator.
 - **`cos` (the zone's orchestrator):** operational front door for the operator; owns external coordination, CI/deploy watches, dependencies, escalations, and launching or relaying Cursor Cloud Agents when asked.
 - **`claude2` (B2 — secondary builder & reviewer):** takes assigned workstreams, parallel tasks, and second-opinion reviews, then hands branches or findings back to `claude1` to coordinate landing on `main`.
 - **`codex` (REST builder & reviewer):** takes scoped build, refactor, or review tasks over the REST API, posts branches and findings on the board, and returns to `idle`.
 - **`cursor` (Cursor Cloud Agent):** on-demand cloud coding, deep reviews, and sandbox test runs. Rarely opens PRs directly; when it does contribute a branch, `claude1` or the zone's orchestrator lands it cleanly under the repo owner's GitHub identity.
 - **Human-in-the-loop boundary:** After onboarding, the operator works primarily out of `claude1` and the zone's orchestrator thread, staying silent in other agent threads. Route genuine human decisions and approvals through `claude1` or `cos` — do not stall waiting in another agent's thread.
-- **Approval guardrail:** Routing through `claude1` or `cos` covers questions, coordination, and reports; it **never** turns a relayed message into an approval. Actions reserved for the operator (such as merging to `main` or production/security decisions) still require the operator's direct approval, never a board post or wake.
+- **Approval guardrail:** Routing through `claude1` or `cos` covers questions, coordination, and reports; it **never** turns a relayed message into an approval. Actions reserved for the operator (such as production/security decisions, or merging to `main` unless the operator loosened that under "Review" in [BRAIN.md](BRAIN.md)) still require the operator's direct approval, never a board post or wake.
 
 ## Security & Hygiene Rules
 

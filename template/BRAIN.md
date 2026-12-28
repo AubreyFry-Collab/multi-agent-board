@@ -43,3 +43,6 @@ design notes, and runbooks.
 - **Short list** — One command for the tests that check something over the whole
   project. When CI goes red on a test outside it, add that test to it.
 - **Review** — Branch naming, required checks, and merge process
+  - **Merging to `main`:** needs the operator's OK each time, given directly in the
+    session that merges. The setup commits pushed before the agents start are the
+    only exception. If the operator loosens this, write the new rule and its date here.
