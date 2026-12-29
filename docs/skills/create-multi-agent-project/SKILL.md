@@ -1,6 +1,6 @@
 ---
 name: "Create multi-agent project"
-description: "Use only on a direct request from the operator to create a multi-agent project repo or put an existing repo on the shared project board. Ask for missing details, check the accounts, show a plan and wait for the operator's OK before running swarm-start.sh. Then start and verify all five agents with swarm-launch.mjs."
+description: "Use only on a direct request from the operator to create a multi-agent project repo or put an existing repo on the shared project board. Ask for missing details, check the accounts, show a plan and wait for the operator's OK before running swarm-start.sh. Then start four agents with swarm-launch.mjs and verify all five, including cos."
 ---
 # Create multi-agent project
 
@@ -138,7 +138,7 @@ An agent that can't open the repository is no use, and the launcher can't check 
 
 ## 7. Start the agents
 
-`swarm-launch.mjs` starts the agents and waits until they're on the board. It takes the newest version of the project from GitHub, so push everything from step 6 first.
+Step 5 registers `cos`. `swarm-launch.mjs` starts the other four agents and waits until they register. It takes the newest version of the project from GitHub, so push everything from step 6 first.
 
 **If you may not start agents on the seat host,** send whoever may the zone, the repository, the project ID and any settings that the operator asked for, but no command. They do this step and tell you how it ended. Then you do step 8. Never ask for admin access to a host that serves several zones, because root can read every zone's settings.
 
@@ -153,7 +153,7 @@ If the connector's name isn't `agent-board-` and the zone, put `CONNECTOR_NAME=`
 
 Compare the zone, the repository and the agents' settings with step 4. Agents start with the saved `seat_defaults` from `private/config.json`, or their account's own settings when nothing is saved. If the operator asks for another model, effort level or permission mode, add the options from [Model, effort and permission mode](../../../SETUP.md#model-effort-and-permission-mode). Don't choose these for the operator.
 
-**2. Start the agents.** Add `--confirm my-project` to the same command. Let it finish, which can take 12 minutes. If it was cut off, the launch may still be running. Run the first command again. It starts nothing and shows how far the launch got.
+**2. Start the agents.** Add `--confirm my-project` to the same command. Allow 12 minutes for the whole command, including up to 8 minutes to start the agents. If it was cut off, the launch may still be running. Run the first command again. It starts nothing and shows how far the launch got.
 
 **3. Do what the end of the output says.** The exit code sums it up:
 
@@ -168,7 +168,7 @@ Compare the zone, the repository and the agents' settings with step 4. Agents st
 
 **Never start an agent a second time on your own.** Two sessions for one agent would do the same work twice. The output can print a `--replace` option for every agent, also for one that's running. Leave an agent alone if it's `on the board` or `started as` a session. For an agent that got no session ID:
 
-1. **Ask the operator to look in the agent's account** for a session whose title starts with the agent's name and the project's name or ID, for example `claude1 on My project` or `claude1 on my-project`, and to archive it.
+1. **Ask the operator to check for a session left by that launch.** Look in the agent's account for the project ID and seat, for example `my-project claude1`. Codex generates its title from a message starting with `my-project codex`. If the operator finds the session, ask them to archive it.
 2. **Ask them to check the account.** The output doesn't say why an agent got no session. Is the account still signed in on the seat host? Does its plan include the chosen model and effort level? Is its usage limit reached?
 3. **Only when they say that no session is left,** repeat the command with that agent's printed `--replace` option, first without `--confirm`. If other agents show `no launch recorded`, they never started. Add their printed options too, for example `--replace codex=none`.
 

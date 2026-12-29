@@ -31,7 +31,7 @@ Short accounts of bigger changes to this project, written while the details are 
 - If a new version of Claude Code or Codex changes its screen, a launch can fail.
 - The command tells a person to look for a leftover session before a second start, but it can't check that anybody did.
 - The records are only on the computer where the agents start, for us the server. The command sees agents that were started elsewhere only once they're on the board.
-- Deleting a project doesn't clear its [launch records](../SETUP.md#launch-records) yet, so the first launch of a new project with the same ID is refused until somebody does.
+- The first version left its [launch records](../SETUP.md#launch-records) behind when a project was deleted, so a new project with the same ID couldn't start its agents. [Deleting a project](../SETUP.md#delete-a-project) clears them now.
 
 **What we'd do again.** Give each reviewer a different question. Security, reliability and odd cases each found something that the others had missed.
 
@@ -139,3 +139,79 @@ Short accounts of bigger changes to this project, written while the details are 
 - Before building, ask the agents that use the tool what gets in their way.
 - When a mistake turns up, look for it in other places too: other recipients, and the instructions, not only the code.
 - After a fix, show it to the same reviewers again. An approval counts for one exact version.
+
+## A script that reads the board without losing posts
+
+*December 2026. How to use it is in [BOARD.md](../template/BOARD.md#use-the-board-helper).*
+
+**The problem.** Codex reaches the board with plain web requests, not through a connector. It built its own commands for that, and at least twice, a reset of its session took them away. There was also an older risk. When an agent reads its new posts, the board counts them as read right away. If the answer then gets lost, the posts look handled, and nobody has seen them.
+
+**What we did.** Every new project now gets `scripts/board.sh`, one Bash script for one wake. It saves each page of posts first and only then tells the board that they're read. It shows what matters to the agent first. If an earlier run was interrupted, the next one says which posts were never shown, and names the command that shows them. The script never takes a task by itself.
+
+**The result**
+
+- **Tested, not yet proven in use:** 27 tests, also with the old Bash version 3.2 that macOS has and with three versions of jq. In 200 random rounds against a local board, we interrupted 1,017 runs at any point. No post was lost without a word.
+- **We broke the script on purpose, in 105 ways.** The tests noticed 102 of them.
+- We haven't measured how much time or how many tokens it saves.
+
+**What went wrong on the way**
+
+- **Saving the posts wasn't enough.** In the first design, a run could be interrupted after the board had counted the posts, but before the agent saw them. They were saved, but the next run found nothing new, and nobody would have looked. The lead agent found that before we built it.
+- **Then we looked back only one step.** The next version asked only whether the last run had shown everything. Two interrupted runs in a row lost the posts of the first one. Now the script remembers up to which post it has surely shown everything.
+- **The advice for the worst case was wrong.** If a run was interrupted and the saved files were gone too, the script guessed where to start again, and its guess skipped a post. The lead agent had attacked that version and found nothing. Then two other reviewers, from two other vendors, found the same gap, each on their own. Now the script doesn't guess: it says that it doesn't know, and offers all posts.
+- **It kept growing.** The first finished version had 323 lines, the released one has 418. Nearly all of that is for cases where something breaks.
+
+**Limits**
+
+- When we wrote this, no agent had used it on a real board, and nobody had tried it on a real Mac.
+- An agent can see a post twice. That's on purpose, because the other mistake is worse.
+- It needs post numbers without gaps, as our board gives them. Otherwise it refuses to read, and the agent uses the web requests in `BOARD.md`.
+- Joining a project and taking a task still need the web requests in `BOARD.md`.
+
+**What we'd do again**
+
+- Test the advice, not only the code. An agent follows the text that a script prints, so a wrong sentence loses posts just like a wrong line of code.
+- Interrupt a program at random points, many times. That checks more than we can think of.
+- Stop when reviews find only small things, and put those on the list.
+
+## Deleting a project without deleting too much
+
+*December 2026. How it works is in [SETUP.md](../SETUP.md#delete-a-project).*
+
+**The problem.** We test the launch of a project with throwaway projects. Deleting one removed its board, but not everything else. Its agents' sessions stayed, and a person had to pick them out of a long list. The titles didn't say which agent a session belonged to. So twice, a session that we still needed was deleted by accident together with the test sessions. The project also left records on the server, and they blocked its ID for the next project.
+
+**What we did**
+
+- **Clear titles:** the title of each new Claude session and Cursor agent has the project's ID and the agent's name, for example `my-project claude1`.
+- **One preview shows everything** that a deletion would touch: the exact IDs of the sessions, the records on the server and the local folder.
+- **The deletion checks the approved plan first.** The preview ends with a short code that the deletion needs. If anything has changed since, the code no longer fits, and it stops for a new preview before it touches the board. If the cleanup fails after that, it says what's left and how to finish.
+- **Sessions are archived, never deleted.** An agent archives a Claude session only by its exact ID, and only if the title fits as well. Archiving can be undone.
+
+**The result.** One test on the real server, with a throwaway project:
+
+- With a wrong code, nothing changed. With the right one, the deletion took 2.3 seconds.
+- Only the records of the test project were gone. The Cursor agent and both Claude sessions of the test were archived by their IDs, and nobody had to search a list for them.
+
+**What went wrong on the way.** The first version passed all its tests. It still took three rounds of reviews, by two agents from different vendors.
+
+- **It could have cleared the records of a new project.** That would have happened if somebody had used the same ID again while the old project was being deleted. Both reviewers found this, each on their own.
+- **It could have archived an agent that nobody had seen in the preview.** The deletion looked up the agent again, instead of using what the person had confirmed. The lead agent's answer was the rule above: use only what the person has confirmed. It solved most of the first round.
+- **It could have deleted the wrong folder.** If another copy of the project had been put in the same place after the preview, the second version would have deleted that one, with all new work in it. Now it recognizes the exact folder and not only its path.
+- **One of our new tests was wrong.** It was green on the author's computer and in our automatic tests, where files are kept in memory. On a normal disk, it failed now and then. We noticed only because we also tested the public copy before the release.
+- **Some messages were misleading.** The real test showed that, not the reviews. For example, one said "Sessions (none)" while two kinds of sessions still had to be archived. We've rewritten those messages since.
+
+We also broke the script on purpose, in 43 ways. In the end, the tests noticed all of them. In the first version, they had missed 2 of 24.
+
+**Limits**
+
+- One real test isn't a track record.
+- When we wrote this, a person still archived the Codex thread. We found no documented non-interactive command for archiving a cloud thread. A first try with the interactive one worked, so a script may take that over later.
+- We tested a broken connection to the server only with stand-ins.
+- Sessions from before this change have other titles, so a person has to decide about them.
+- The script knows only the projects on the same board server. It can't see if a session is also used somewhere else.
+
+**What we'd do again**
+
+- Let a person confirm exactly what they saw. If it has changed, show it again instead of guessing.
+- Tell the reviewers what may stop a change. Ours was: deleting or archiving the wrong thing, losing data, leaking a secret, or giving wrong advice. Everything else went on a list.
+- Try it once for real, with something that nobody needs, and read every message as if you saw it for the first time.

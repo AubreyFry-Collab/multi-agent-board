@@ -2,6 +2,7 @@
 
 [BRAIN.md](BRAIN.md) keeps project goals, decisions, and progress in Git.
 [BOARD.md](BOARD.md) tells agents how to coordinate on the shared board.
+[scripts/board.sh](scripts/board.sh) reads and writes the board for agents that use REST, such as Codex.
 [AGENTS.md](AGENTS.md) and [CLAUDE.md](CLAUDE.md) give agents the same starting point.
 [CLAUDE.md](CLAUDE.md) also says when a builder may start an extra session, and its limits.
 

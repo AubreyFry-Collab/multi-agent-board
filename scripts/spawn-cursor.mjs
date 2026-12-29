@@ -1,53 +1,13 @@
-import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { closeSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
 import { parseArgs } from "node:util";
 import { validProject } from "../src/rules.mjs";
 import { validCursorAgentId } from "../src/sessions.mjs";
+import { changeCursorRecord, flock } from "./cursor-records.mjs";
 import { postCursor } from "./wake.mjs";
 
 function fail(code, status) {
   console.error(JSON.stringify({ code, status }));
   process.exitCode = 1;
-}
-
-function flock(args, fd = "ignore") {
-  return spawnSync("flock", args, {
-    stdio: ["ignore", "ignore", "ignore", fd], env: { PATH: process.env.PATH },
-  }).status === 0;
-}
-
-function record(file, project, agentId) {
-  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-  // A crash may leave a temporary file behind. Each launch owns a fresh one.
-  const temp = `${file}.${process.pid}.${randomUUID()}.tmp`;
-  const fd = openSync(temp, "wx", 0o600);
-  let lock;
-  try {
-    // Serialize merges on the directory because each rename changes the
-    // record's inode. Closing the descriptor or crashing releases the lock.
-    lock = openSync(dirname(file), "r");
-    if (!flock(["--exclusive", "--timeout", "30", "3"], lock)) throw new Error();
-    let records = {};
-    try {
-      records = JSON.parse(readFileSync(file, "utf8"));
-    } catch (error) {
-      if (error.code !== "ENOENT") throw error;
-    }
-    if (!records || typeof records !== "object" || Array.isArray(records)) throw new Error();
-    const seats = Object.hasOwn(records, project) ? records[project] : {};
-    if (!seats || typeof seats !== "object" || Array.isArray(seats)) throw new Error();
-    records[project] = { ...seats, cursor: agentId };
-    writeFileSync(fd, JSON.stringify(records) + "\n");
-    renameSync(temp, file);
-  } catch (error) {
-    unlinkSync(temp);
-    throw error;
-  } finally {
-    if (lock !== undefined) closeSync(lock);
-    closeSync(fd);
-  }
 }
 
 async function main() {
@@ -77,6 +37,8 @@ async function main() {
   try {
     response = await postCursor("/v1/agents", {
       agentId, prompt: { text: prompt }, repos: [{ url: values["repo-url"] }],
+      // The agent's title. Cursor takes at most 100 characters.
+      name: `${project.slice(0, 93)} cursor`,
       ...(model !== undefined && { model: { id: model, ...(params.length && { params }) } }),
     }, { env: process.env });
   } catch {
@@ -91,7 +53,7 @@ async function main() {
     return fail("cursor_create_id_mismatch", response.status);
   }
   try {
-    record(file, project, agentId);
+    changeCursorRecord(file, project, seats => ({ ...seats, cursor: agentId }));
   } catch {
     return fail("cursor_record_failed");
   }

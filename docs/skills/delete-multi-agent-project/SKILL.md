@@ -39,13 +39,16 @@ Use only when the owner directly asks to delete a project from the shared multi-
    )
    ```
 3. If the only refusal is an active board, add `--archive` to preview archiving it first. Preview removal with `--delete-dir` if requested, or both choices if the owner hasn't decided. If only removal fails, offer to keep the folder after a successful preview without `--delete-dir`. Get explicit confirmation in step 4 even if the owner originally requested removal. Stop if the exact proposed flags fail preflight, including when the Worker lacks DELETE support. Never bypass checkout verification.
+4. **The preflight also connects to the [seat host](../../../SETUP.md#set-up-a-seat-host)** to see what the project left there. If the runbook says that you may not run anything there, add `--keep-leftovers`. If the seat host can't be reached, the deletion works without it, and step 5 says how to clear the rest later.
 
 ## 4. Show the impact & get explicit confirmation
 
 Show the owner the preflight results before asking for approval. Include all of the following.
 
 - The exact **trust zone**, **`project_id`**, current status and whether the helper would archive first.
-- Registered agents with status and last update time. Call out active or recently updated agents. Cloud sessions must be stopped separately.
+- Registered agents with status and last update time. Call out active or recently updated agents.
+- **Every session ID that the preflight lists, and what happens to it.** Sessions are archived, which can be undone, and never deleted.
+- **What's left where the agents start,** and that it would be cleared after the deletion.
 - The post count, preserving any lower bound or unavailable result. Deletion permanently clears posts, registrations, read receipts, claims and the registry entry.
 - The exact host folder path, whether it exists, whether verification passed and whether it would be kept or removed. Check the path carefully because multiple clones can have the same Git origin. Removal includes uncommitted work, unpushed commits, local branches, stashes and ignored files. GitHub stays unchanged.
 
@@ -54,10 +57,30 @@ Ask the owner to reply with the actual values in one of these forms.
 - “Delete `<project_id>` in `<zone>` and keep the local folder.”
 - “Delete `<project_id>` in `<zone>` and remove the local folder `<absolute-path>`.”
 
-**Wait for a direct reply naming the exact zone, project ID and folder choice.** For several projects, ask for one such line each. A bare “yes” is insufficient. If the scope changes, repeat the preflight and obtain fresh confirmation.
+**Wait for a direct reply naming the exact zone, project ID and folder choice.** For several projects, ask for one such line each. A bare “yes” is insufficient. The reply also covers archiving the listed sessions and clearing the leftovers. If the scope changes, repeat the preflight and obtain fresh confirmation.
 
 ## 5. Delete & verify
 
-1. Repeat the approved dry-run block with `--confirm` and the exact project ID added to the `swarm-delete.sh` command. Keep the same zone, project ID, parent directory and approved flags.
+1. Repeat the approved dry-run block and add the two options from its last line to the `swarm-delete.sh` command: `--confirm` with the exact project ID, and `--shown` with the code. Keep the same zone, project ID, parent directory and approved flags. The code stands for what the owner has seen. If the helper says that something has changed, it did nothing. Then go back to step 3, show the owner the new preflight and get a new confirmation. Never take a code from a preflight that the owner hasn't seen.
 2. If the DELETE response is lost, the helper checks the registry again before proceeding with any approved checkout removal. To verify the outcome in the same zone, run the block again with only `--project-id`. Expect exit code 1 with `Project not found`. Check the folder against the approved choice. If a step fails, report what changed and what remains. Never follow a failed verification with manual folder removal.
-3. Report the zone, project ID, board and folder outcomes to the owner. Mention any sessions still needing attention. Remind the owner that [what's left of the project](../../../SETUP.md#launch-records) on the computer that started the agents has to be cleared before the ID is used again.
+3. **Exit code 3 means that the project is deleted, but something is left where its agents started.** The output says how to clear it. If it says that a new project uses the ID, stop and tell the administrator of the seat host. If it names a command, run that once the seat host can be reached again. It starts with a dry run and has a code, too. If it lists a session that the owner hasn't seen, or does something else with one, show it to them and wait for their OK. Then add the options from its last line.
+
+## 6. Archive the sessions
+
+The helper archives only the Cursor agent. For the others, use the list that it printed after the deletion. **Leave out every session marked "Stays",** because another project still uses it. Don't pass those on, and archive none of them. If the list says that this couldn't be checked, first look at the agents that are registered in the zone's other projects.
+
+- **Claude:** an agent with a tool to archive sessions does it, for the sessions of its own Claude account. The runbook can say which one. Send it the project ID, the seats and the exact session IDs. Otherwise, the owner archives them.
+- **Codex:** a person archives the thread at the printed address. There's no documented way to archive a cloud thread from a command.
+- **Cursor:** only if the helper says that a person archives the agent, and only if no other project uses it.
+
+**If you archive a session for this,** open its details first. Archive it only if all of this is true:
+
+- Its ID is in the list that you got, and isn't marked "Stays". Never look for sessions by their titles.
+- Its title is exactly the project ID and the seat, for example `my-project claude1`.
+- It isn't your own session, and it isn't registered in any project that you work in.
+
+Never delete a session. If something doesn't fit, or you can't open the session, leave it and say so. The owner decides. Sessions from before December 29, 2026 have other titles.
+
+## 7. Report
+
+Tell the owner the zone, the project ID and what happened to the board and the folder. Name each session with its exact ID or address: archived, kept, or still to archive and by whom. If something is still left where the agents started, say how it can be cleared.
