@@ -259,8 +259,8 @@ test("Codex creation ignores a session ID in the agent's answer and fails if Cod
 test("Codex gets at most one more interrupt, and only while its screen is still open", async t => {
   const { env, dir, stub } = fixture(t);
   // The launcher's clock runs ten times as fast, so that its waits don't slow this test down.
-  const fast = "import runpy, sys, time; real, start = time.time, time.time(); time.time = lambda: start + (real() - start) * 10; "
-    + "sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0], run_name='__main__')";
+  const fast = "import os, runpy, sys, time; real, start = time.time, time.time(); time.time = lambda: start + (real() - start) * 10; "
+    + "sys.argv = sys.argv[1:]; sys.path.insert(0, os.path.dirname(sys.argv[0])); runpy.run_path(sys.argv[0], run_name='__main__')";
   stub("codex", 'eval "$CASE"');
   const run = (name, script) => new Promise(done => {
     const log = join(dir, name);
@@ -1196,6 +1196,8 @@ test("real Git pushes clean template and board commits, and --existing-repo fini
   mkdirSync(join(dir, "private/template/.github/workflows"), { recursive: true });
   writeFileSync(join(dir, "private/template/.github/workflows/check.yml"), "check\n");
   const git = realGit(f, "example-org/sample");
+  mkdirSync(join(dir, "private/template/.claude"));
+  writeFileSync(join(dir, "private/template/.claude/settings.local.json"), "{}");
   Object.assign(env, { GIT_AUTHOR_NAME: "Other", GIT_AUTHOR_EMAIL: "other@example.invalid", FAIL_REGISTER: "1" });
   const failed = invoke("swarm-start", ...args);
   assert.equal(failed.status, 1);
@@ -1203,6 +1205,11 @@ test("real Git pushes clean template and board commits, and --existing-repo fini
   const files = [...templateFiles, "ACCOUNTS.md", ".github/workflows/check.yml"].sort();
   assert.deepEqual(git("ls-tree", "-r", "--name-only", "main").trim().split("\n").sort(), files);
   assert.equal(git("show", "main:BOARD.md"), templateDoc("BOARD.md"));
+  for (const file of [".claude/settings.json", "scripts/after-summary.py", "scripts/handover.sh", "CLAUDE.md"]) {
+    assert.equal(git("show", "main:" + file), templateDoc(file));
+  }
+  assert.equal(existsSync(join(dir, "projects/sample/.claude/settings.local.json")), false);
+  assert.match(git("ls-tree", "main", "scripts/handover.sh"), /^100755 /);
 
   delete env.FAIL_REGISTER;
   mkdirSync(join(dir, "retry"));

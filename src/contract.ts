@@ -22,6 +22,12 @@ const text = z.string().max(16_384);
 // board_read budgets UTF-8 JSON. Omitting max_bytes uses defaultBytes (20 KiB).
 // The 256 KiB maximum keeps a full MCP result under 1 MiB even when escaping
 // doubles the JSON text sent alongside the structured content.
+// How much the overview carries. Only two texts leave a board, and both are written for the overview: the
+// question to the operator, and the plan. Of every other post, it has at most the title.
+export const overviewLimits = {
+  questions: 20, open: 100, finished: 50, finishedMs: 7 * 24 * 60 * 60_000, counted: 200,
+  question: 600, planLines: 10, planLine: 200,
+};
 export const readLimits = { minBytes: 4 * 1024, defaultBytes: 20 * 1024, maxBytes: 256 * 1024, offers: 20, ids: 20 };
 
 // A session whose tool list is older than an argument doesn't know its type and sends it
@@ -62,10 +68,11 @@ export const schemas = {
   board_heartbeat: z.strictObject({ project_id, status, session_id }),
   board_list_agents: z.strictObject({ project_id }),
   board_post: z.strictObject({
-    project_id, to: z.enum([...AGENT_IDS, "any", "all"]),
+    project_id, to: z.enum([...AGENT_IDS, "any", "all", "operator"]),
     body: text.min(1).regex(/\S/), title: z.string().max(300).optional(),
-    kind: z.enum(["note", "task", "review", "run_sheet", "status"]).optional(),
+    kind: z.enum(["note", "task", "review", "run_sheet", "status", "plan"]).optional(),
     reply_to: post_id.optional(), wake: z.preprocess(asBoolean, z.boolean()).optional(),
+    done: z.preprocess(asBoolean, z.boolean()).optional(),
   }),
   board_read: z.strictObject({
     project_id, since_seq: z.int().nonnegative().optional(),
@@ -85,6 +92,31 @@ export const schemas = {
 };
 export type ToolName = keyof typeof schemas;
 export type Args<N extends ToolName> = z.infer<typeof schemas[N]>;
+
+// What a board may tell its zone. The board names these fields one by one, and the registry keeps nothing
+// else, so a field that somebody adds to a post later can't slip through.
+const time = z.int().nullable();
+const taskFields = { id: z.int(), title: z.string().nullable(), from: z.string(), created_at: z.int(), part_of: z.int().nullable() };
+const closed = { closed_at: z.int(), closed_by: z.string().nullable(), closed_in: z.int().nullable() };
+export const overviewSchema = z.object({
+  agents: z.array(z.object({
+    agent_id: z.string(), status: z.string().nullable(), since: time, heartbeat_at: time, acted_at: time,
+  })),
+  questions: z.array(z.object({ ...taskFields, text: z.string() })),
+  questions_total: z.int(),
+  open: z.array(z.object({
+    ...taskFields, kind: z.string(), to: z.string(), status: z.enum(["open", "claimed", "answered"]), started: z.boolean(),
+    claimed_by: z.string().nullable(), lease_expires_at: time, news_at: z.int(),
+  })),
+  open_total: z.int(),
+  answered_total: z.int(),
+  finished: z.array(z.object({
+    ...taskFields, kind: z.string(), to: z.string(), ...closed, verdict: z.enum(["approved", "change_first"]).nullable(),
+  })),
+  questions_closed: z.array(z.object({ ...taskFields, ...closed })),
+  plan: z.object({ id: z.int(), from: z.string(), created_at: z.int(), lines: z.array(z.string()), lines_total: z.int() }).nullable(),
+});
+export type Overview = z.infer<typeof overviewSchema>;
 
 export function reply<T extends object>(data: T, status = 200) {
   return { data, status };

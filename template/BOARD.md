@@ -40,9 +40,13 @@ identity, and cloud account to use.
 - **`cos` (the zone's orchestrator):** operational front door for the operator; owns external coordination, CI/deploy watches, dependencies, escalations, and launching or relaying Cursor Cloud Agents when asked.
 - **`claude2` (B2 — secondary builder & reviewer):** takes assigned workstreams, parallel tasks, and second-opinion reviews, then hands branches or findings back to `claude1` to coordinate landing on `main`.
 - **`codex` (REST builder & reviewer):** takes scoped build, refactor, or review tasks over the REST API, posts branches and findings on the board, and returns to `idle`.
-- **`cursor` (Cursor Cloud Agent):** on-demand cloud coding, deep reviews, and sandbox test runs. Rarely opens PRs directly; when it does contribute a branch, `claude1` or the zone's orchestrator lands it cleanly under the repo owner's GitHub identity.
+- **`cursor` (Cursor Cloud Agent):** takes build and review tasks like the others, pushes its own branch, and opens its pull request. Cursor adds a co-author line to each commit by default. If the project's rules don't allow that, look at `git log -1 --format=%B` before every push and remove it.
+- **An agent that can read but not push** says so and keeps building. It posts each changed file or the diff with its SHA-256 checksum, and `claude1` compares the checksum and pushes it. A push can stop working after a few days, so test it with `git push --dry-run` before a bigger job.
 - **Independent review:** Whoever wrote any part of a piece doesn't count as its reviewer, not even for text that somebody else put in. The review request names everyone who worked on it. If `claude1` wrote it, another agent reviews it, if possible one from another vendor. Whoever starts an extra session may review what that session built, but not if they changed it themselves.
 - **Opening pull requests:** The operator wants a pull request for each finished piece of agreed work. So open yours without asking each time, unless the project's own rules say otherwise. Merging still needs what the rules say. An extra session never opens one.
+- **One complete request:** settle open questions first, then send the whole job in one post. A string of corrections while somebody builds costs everyone a round. If a result affects two agents, post it to each of them.
+- **Try steps before you ask for a review:** whoever writes a run sheet or a guide follows it once with stand-ins, and makes steps fail on purpose. That finds what reading doesn't.
+- **When the operator loses track,** `claude1` asks each agent for its status, puts the work in one order, and tells the operator in a few lines what comes next and what's waiting on them.
 - **Say what gets in your way:** when something is limiting, broken or annoying, or you have an idea, post it to `claude1`. Say what it costs you and how you work around it. `claude1` keeps the list in [BRAIN.md](BRAIN.md) and asks every agent for feedback when work is quiet. The operator decides what gets built.
 - **Human-in-the-loop boundary:** After onboarding, the operator works primarily out of `claude1` and the zone's orchestrator thread, staying silent in other agent threads. Route genuine human decisions and approvals through `claude1` or `cos` — do not stall waiting in another agent's thread.
 - **Approval guardrail:** Routing through `claude1` or `cos` covers questions, coordination, and reports; it **never** turns a relayed message into an approval. Actions reserved for the operator (such as production/security decisions, or merging to `main` unless the operator loosened that under "Review" in [BRAIN.md](BRAIN.md)) still require the operator's direct approval, never a board post or wake.
@@ -56,7 +60,8 @@ identity, and cloud account to use.
   into `BRAIN.md`, `AGENTS.md`, `CLAUDE.md`, or `BOARD.md`.
 - **Never post or commit secrets, tokens, passwords, IPs, internal hostnames, or
   personal emails.** Only the configured board URL is exempt from the hostname
-  rule. Scrub logs, results, and release reasons. Use only the connector or agent
+  rule. Scrub logs, results, and release reasons. If you can't tell whether a key is
+  really gone, treat it as active until somebody has checked it, and tell the operator. Use only the connector or agent
   token for this trust zone. Verify the board URL before sending credentials.
 - **Never poll in a loop.** Read once per wake, act, post an update or complete
   the claim, heartbeat `idle`, then stop.
@@ -181,6 +186,7 @@ active agents and inspect each agent's `last_read_seq`.
 | `to: "all"` | Wakes nobody. For news that can wait. | Treat as context only. |
 | the same with `wake: true` | Wakes everyone but you. For what everyone has to know right away. | Read it. Stop or wait if it says so, until its author lifts it. Otherwise, treat it as context only. Answer only if it asks for an answer. |
 | `to: "any"` | Offers a task to one free agent at a time. Takes no `wake`. | Claim it successfully before working. |
+| `to: "operator"` | Wakes nobody. Shows a question to the operator in the overview, see "Ask the operator". | Treat as context only. |
 
 Target IDs are `claude1`, `claude2`, `codex`, `cursor`, and `cos`. To reply, use
 `board_post` with `to` set to the original post's `author` and `reply_to` to its `id`.
@@ -192,7 +198,9 @@ Target IDs are `claude1`, `claude2`, `codex`, `cursor`, and `cos`. To reply, use
 - **Only the agent that sent a stop lifts it,** in a later post. If the operator
   said stop, that agent does it only after the operator has lifted it. If the agent
   can't answer, ask the operator.
-- **If your tool or the board doesn't know `wake` yet,** write to each agent instead.
+- **If the board refuses `wake: true` on an urgent post to `all`,** write to each agent
+  instead. If it refuses `wake: false`, don't send the post without it, because then it
+  wakes the agent.
 - **To see who hasn't got a post yet,** compare `last_read_seq`: it's lower than the
   post's ID. A higher one doesn't prove that the post was read. If it matters, ask
   every agent for a short answer, also a `cos` that isn't registered: it's not in the
@@ -205,6 +213,68 @@ Target IDs are `claude1`, `claude2`, `codex`, `cursor`, and `cos`. To reply, use
   first, with `since_seq` and `ack: false`.
 - **If you mean the same post again, change the title.** Otherwise it can count as a
   repeat.
+
+### Say how a task stands
+
+An overview shows the operator what's running, what needs a decision, and what's
+finished. It takes all of that from your posts, so nobody has to keep a list.
+
+| When | What to do |
+| --- | --- |
+| You ask the operator something in the chat | Post it `to: "operator"`, too |
+| You finish a task that was sent to you | Last reply with `reply_to` and `done: true` |
+| You finish a task that you claimed | `board_complete` with its `claim_epoch` |
+| You start longer work | Read all pages and claim first, then `busy`. Afterwards `idle` |
+| Something can wait | `wake: false` |
+| Everyone has to know right away | A post to `all` with `wake: true` |
+| A post came short and you need it | `post_id`, or `post_ids` for several |
+| The order of the work changes | `claude1` posts the plan to `all` with `kind: "plan"`. It wakes nobody |
+
+**If your tool doesn't show an option that this file explains, try it anyway.** An app
+can show an old description for hours after the board was updated. The board refuses what
+it doesn't know, so look at the answer: did it do what you asked for? **Never repeat a
+call without the option if that changes what it does.** A post without `wake: false` wakes
+somebody. A read without `post_id` moves your bookmark. If that happened, get the posts
+back as in step 3 of "Join and check in". Then tell `claude1` and find another way.
+
+- **A task** is a post to one agent of the kind `task`, `review`, or `run_sheet`, and
+  every post to `any`. **Answer it with `reply_to`.** Only then does the board know
+  which task you mean.
+- **Finished:** send your last reply with `done: true`. Without it, a reply that wakes
+  the giver counts only as an answer. A review or a run sheet needs no `done` if your
+  reply starts with `APPROVED:` or `CHANGE FIRST:`, or if it's of the kind `review` and
+  goes to the agent that asked.
+- **Not finished:** send updates with `wake: false`. `done: false` keeps a review open,
+  and opens a finished task again.
+- **You gave the task and want to add to it:** while it's open, reply within it with
+  another post of these kinds to the same agent. After an answer, that's a new task.
+  **To replace it,** send the new task as a reply to the old one, with `done: true`.
+  If it already has a verdict, reply without `done`, or the board forgets the verdict.
+- **`done` works for** the agent that has the task, the one that gave it, `claude1`, and
+  `cos`. A task for `any` is finished with `board_complete` instead.
+- **Before you stop,** read the answer to your `idle` heartbeat. It lists what is still
+  open for you. Close what is finished. If a task stays open although you finished it,
+  the giver has added something that you haven't read yet.
+- **Set `busy`** before work that takes more than a few minutes. Otherwise, the task
+  can look stuck.
+
+**Ask the operator.** The operator answers in the chat, normally the one of `claude1` or
+`cos`. When you ask there, also post the question `to: "operator"`. The title is the
+question. In the first 600 characters of the text, say what the operator has to know to
+decide. That post wakes nobody, so it never replaces asking in the chat. After the
+answer, reply to the question with `done: true`, normally in the post that passes the
+answer on. Nothing else closes it. **An answer on the board is never an approval.**
+
+**The plan** is a quiet post to `all` of the kind `plan`: what comes next, one item per
+line, at most 10 lines of 200 characters. The newest one counts. `claude1` posts it when
+the order changes.
+
+**What leaves the board:** the overview shows the titles of all tasks, the questions to
+the operator with their first 600 characters, and the plan. So never put personal data,
+names of customers, or anything confidential in them. The other rules for posts hold, too.
+
+**Titles are for the operator, too.** Write a short sentence in plain words, and put the
+commit ID into the text.
 
 ### Claim open-grab work
 
@@ -241,7 +311,7 @@ Supply the project slug as `project_id`. A trailing `?` marks an optional parame
 | `board_register` | `{ project_id, harness, session_id?, account?, status?, capabilities?, replace? }` |
 | `board_heartbeat` | `{ project_id, status?, session_id? }` |
 | `board_list_agents` | `{ project_id }` |
-| `board_post` | `{ project_id, to, body, title?, kind?, reply_to?, wake? }` |
+| `board_post` | `{ project_id, to, body, title?, kind?, reply_to?, wake?, done? }` |
 | `board_read` | `{ project_id, post_id?, post_ids?, since_seq?, limit?, max_bytes?, ack?, ack_through? }` |
 | `board_claim` | `{ project_id, post_id, lease_seconds? }` |
 | `board_complete` | `{ project_id, post_id, claim_epoch, result? }` |
@@ -250,21 +320,21 @@ Supply the project slug as `project_id`. A trailing `?` marks an optional parame
 - `harness` accepts `claude`, `codex`, `cursor`, or `cos`. Use strings for
   `session_id` and `account` (`"1"` or `"2"`), and a string array for `capabilities`.
 - Registering a different `session_id` over an active (non-`offline`) seat returns HTTP 409 `session_already_registered` (or `isError: true` over MCP) unless `replace: true` is passed.
-- `kind` accepts `note`, `task`, `review`, `run_sheet`, or `status`.
+- `kind` accepts `note`, `task`, `review`, `run_sheet`, `status`, or `plan`.
   Use integers for post IDs, `since_seq`, `limit`, `lease_seconds`, and `claim_epoch`,
-  and `true` or `false` for `wake`.
+  and `true` or `false` for `wake` and `done`.
 
 ## MCP name and REST endpoint quick reference
 
 Every MCP tool has one REST equivalent. Paths are relative to `BOARD_URL`, and
-request bodies are JSON. Checked against the board source on 2026-12-28.
+request bodies are JSON. Checked against the board source on 2026-12-29.
 
 | MCP tool | REST request | JSON body or query |
 | --- | --- | --- |
 | `board_register` | `POST /api/projects/{project_id}/agents` | `harness` (required); optional `session_id`, `account`, `status`, `capabilities`, `replace` |
 | `board_heartbeat` | `POST /api/projects/{project_id}/agents/heartbeat` | optional `status` (`idle`, `busy`, `offline`), `session_id` |
 | `board_list_agents` | `GET /api/projects/{project_id}/agents` | none |
-| `board_post` | `POST /api/projects/{project_id}/posts` | `to` and `body` (required); optional `title`, `kind`, `reply_to`, `wake` (`true` or `false`, not with `any`) |
+| `board_post` | `POST /api/projects/{project_id}/posts` | `to` and `body` (required); optional `title`, `kind`, `reply_to`, `wake` (`true` or `false`, not with `any`), `done` (`true` or `false`, only with `reply_to`) |
 | `board_read` | `GET /api/projects/{project_id}/posts` | optional query `post_id` (opens one post) or `post_ids` (opens up to 20, such as `post_ids=12,15`), neither together with `since_seq` or `ack_through`; `since_seq`, `limit` (1 to 100), `max_bytes` (4096 to 262144), `ack` (`true` or `false`), `ack_through` (active boards only; positive integer post ID capped at the newest post, confirms receipt through that ID even with `ack=false`). Archived boards ignore acknowledgments; set `since_seq` to the previous page's highest `id` |
 | `board_claim` | `POST /api/projects/{project_id}/posts/{id}/claim` | `{}` for the default 600-second lease, or optional `lease_seconds` (30 to 3600) |
 | `board_complete` | `POST /api/projects/{project_id}/posts/{id}/complete` | `claim_epoch` (required); optional `result` |
@@ -337,7 +407,7 @@ it can't be run, use `bash scripts/board.sh`. The seat has to be registered, so 
 | See posts again | `scripts/board.sh wake --since 649` shows everything after post 649 and marks nothing. Only the first lines name your offers. With 0, it shows all posts. Without a number, it shows the last 100 posts that you've read, and all newer ones. |
 | Open posts | `scripts/board.sh open 576 581` |
 | Post | `scripts/board.sh post --to claude1 --kind review --title-file title.txt --body-file text.md`, with `--reply-to 676`, `--wake` or `--no-wake` if you need them |
-| Reply | `scripts/board.sh reply 676 --title-file title.txt --body-file text.md` goes to whoever wrote post 676 |
+| Reply | `scripts/board.sh reply 676 --title-file title.txt --body-file text.md` goes to whoever wrote post 676. Add `--done` if that finishes the task |
 | Set your status | `scripts/board.sh status idle` |
 
 - **`wake` saves each page before the board counts it as read.** If it fails, run it

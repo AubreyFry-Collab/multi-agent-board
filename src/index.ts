@@ -61,6 +61,10 @@ async function rest(method: string, url: URL, text: string, env: Env, identity: 
   if (pathname === "/api/poll" && method === "GET") {
     return isAgent(identity) ? forbidden : reply(await poll(env));
   }
+  if (pathname === "/api/overview" && method === "GET") {
+    if (identity === "poller") return forbidden;
+    return reply({ trust_zone: env.TRUST_ZONE, now: Date.now(), projects: await registry(env).overview() });
+  }
   if (pathname === "/api/projects") {
     if (method === "GET") return tools.board_list_projects.call(context, {});
     if (method !== "POST") return notAllowed("GET, POST");
@@ -123,6 +127,7 @@ async function rest(method: string, url: URL, text: string, env: Env, identity: 
   return tool.call(context, { ...args, post_id: Number(action[1]) });
 }
 
+const viewerRoutes = new Set(["/api/zone", "/api/overview"]);
 const projectId = projectSchema.shape.project_id;
 const projectRoute = /^\/api\/projects\/([^/]+)(?:\/(.+))?$/;
 
@@ -132,7 +137,7 @@ function notAllowed(allow: string): Reply {
 
 // Methods a known REST path accepts, or null when the path itself is unknown.
 function allowedMethods(pathname: string): string | null {
-  if (pathname === "/api/zone" || pathname === "/api/poll") return "GET";
+  if (pathname === "/api/zone" || pathname === "/api/poll" || pathname === "/api/overview") return "GET";
   if (pathname === "/api/projects") return "GET, POST";
   const match = projectRoute.exec(pathname);
   if (!match) return null;
@@ -161,6 +166,12 @@ async function handle(req: Request, env: Env) {
     // A syntactically valid credential can only be charged after verification.
     if (bearer && identity.status === 401) return await throttle("failed", caller(req), env) ?? identity;
     return identity;
+  }
+  // Before anything else reads the request: this key opens two routes, and no others.
+  if (identity === "viewer") {
+    const limited = await throttle("viewer", identity, env);
+    if (limited) return limited;
+    if (req.method !== "GET" || !viewerRoutes.has(url.pathname)) return Response.json({ error: "forbidden" }, { status: 403 });
   }
   if (isAgent(identity)) {
     const limited = await throttle("seat", identity, env);

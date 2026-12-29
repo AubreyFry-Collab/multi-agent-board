@@ -574,7 +574,7 @@ describe("the board helper", () => {
     b.fails(post, unclear, { FAULT: "error reply_to" });
 
     // An answer to your own post goes to yourself.
-    assert.match(b.ok(["reply", String(last.id), ...files]), /^Sent: #\d+ to codex\. That is you\. To reach somebody else: .* post --to AGENT --reply-to ID\n$/);
+    assert.match(b.ok(["reply", String(last.id), ...files]), /^Sent: #\d+ to codex\. Task #\d+ is open now\. That is you\. To reach somebody else: .* post --to AGENT --reply-to ID\n$/);
     before++;
     // Characters that jq would replace without a word.
     for (const bytes of ["Gr\u00fc\u00dfe", "a\0Gr\u00fc"].map(text => Buffer.from(text, "latin1"))) {
@@ -617,6 +617,36 @@ describe("the board helper", () => {
     await request("admin", b.path + "/archive", {});
     b.fails(["wake"], /project_archived\. Nothing was marked as read\. An archived board can only be read, and by hand: see "Read on wake" in BOARD\.md/);
     assert.match(b.ok(["open", "1"]), /\| Still here/);
+  });
+
+  test("an answer says what became of its task, and idle lists what is still open", async t => {
+    const b = await board(t);
+    const files = ["--title-file", b.file("title", "Built"), "--body-file", b.file("body", "It works.")];
+    const task = await b.post("claude1", "codex", "Please build it.", { kind: "task", title: "Build\u202e the\tpage" });
+    const second = await b.post("claude1", "codex", "Please test it.", { kind: "run_sheet" });
+    assert.equal(b.ok(["status", "busy"]), "codex is busy\n");
+    assert.match(b.ok(["reply", String(task), ...files, "--no-wake"]), new RegExp(`Task #${task} is open now\\n$`));
+    assert.match(b.ok(["reply", String(task), ...files]), new RegExp(`Task #${task} is answered now`));
+    const question = /#(\d+) to operator/.exec(b.ok(["post", "--to", "operator", ...files]))[1];
+    assert.equal(b.ok(["status", "idle"]), `codex is idle
+Still open for you: 3. If one of them is finished, reply to it with --done, for example together with --no-wake. One that you claimed is finished with board_complete:
+  #${second}, open: without a title
+  #${question}, your question to the operator: Built
+  #${task}, answered: Build the page
+`);
+    // The same answer once more, now with the word that was missing. It isn't stored twice.
+    b.ok(["reply", String(question), ...files, "--no-wake", "--done"]);
+    assert.match(b.ok(["reply", String(second), ...files, "--done"]), new RegExp(`Task #${second} is done now`));
+    assert.match(b.ok(["reply", String(second), ...files, "--not-done"]), new RegExp(`already had it.*Task #${second} is open now`));
+    for (const id of [task, second]) b.ok(["reply", String(id), ...files, "--done", "--no-wake"]);
+    assert.equal(b.ok(["status", "idle"]), "codex is idle\n");
+    // After a step back, the older Worker sends its columns as they are: a number for the task, or nothing.
+    for (const task of [0, 7, null]) {
+      assert.match(b.ok(["reply", String(second), ...files], { FAULT: "edit /posts", EDIT: `.task = ${task}` }), /^(?:Sent|The board already had it): #\d+ to claude1\. But claude1 is not registered, so nobody is woken\n$/);
+    }
+    b.fails(["post", "--to", "claude1", ...files, "--done"], /Usage/);
+    const others = await b.post("claude1", "cursor", "Not for codex.", { kind: "task" });
+    b.fails(["reply", String(others), ...files, "--done"], /not sent: the board says not_your_task/);
   });
 
   test("wrong arguments send nothing", async t => {

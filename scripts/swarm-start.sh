@@ -255,6 +255,8 @@ list_files() (
   shopt -s dotglob globstar nullglob
   cd -- "$1" 2>/dev/null || exit 0
   for file in **; do
+    # Local Claude settings must never travel with the shared hooks.
+    [[ $file != .claude/* || $file == .claude/settings.json ]] || continue
     [[ ! -f $file || -L $file ]] || printf '%s\n' "$file"
   done
 )

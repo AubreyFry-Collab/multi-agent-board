@@ -103,6 +103,11 @@ Orchestrators must therefore call the board over REST with `TOKEN_COS` (next sec
 
 ## 5. Verify each connection
 
+**Two checks that people skip, and that cost us the most:**
+
+- **Under which name does it post?** Let each agent send one post and look at its author. Agents from the same vendor can share connectors, and then one agent posts as another. Reviews count by the author's name, so turn off the connections of other agents where the vendor lets you.
+- **Can it push?** Let each agent that builds run `git push --dry-run` on a branch of its own. Being able to read a repository doesn't mean being able to push, and access can end after a few days.
+
 Run these checks on the disposable test project after wiring each harness, and again after any token rotation.
 
 | Harness | Check | Expected |

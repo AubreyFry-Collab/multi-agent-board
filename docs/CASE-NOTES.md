@@ -215,3 +215,140 @@ We also broke the script on purpose, in 43 ways. In the end, the tests noticed a
 - Let a person confirm exactly what they saw. If it has changed, show it again instead of guessing.
 - Tell the reviewers what may stop a change. Ours was: deleting or archiving the wrong thing, losing data, leaking a secret, or giving wrong advice. Everything else went on a list.
 - Try it once for real, with something that nobody needs, and read every message as if you saw it for the first time.
+
+## Getting both sides of a chat back after a summary
+
+*December 2026. [Setup and manual recovery](../SETUP.md#resume-a-claude-chat-after-a-summary).*
+
+**The problem.** When a long chat fills up, Claude Code summarizes it. Our agent could remember the next task and still lose the reason a person had stopped it. In one session, 15 of 16 summaries happened automatically. Waiting for someone to prepare a handover just before each summary rarely worked.
+
+**What we did.** Near three quarters of the context window, a hook reminds the agent once to write a short handover. Each agent keeps it on a separate branch. After a summary, a second hook points the agent to the project rules, the handover and a private local file with recent messages from both sides and older messages from the person. The agent can search the full chat for details. The file and the reminder both say that a past approval applies only to the original action.
+
+**What went wrong on the way**
+
+- **The file looked convincing with one speaker missing.** Our first tests passed. Then a reviewer tried a real chat. The file held 178 messages from the agent and zero from the person. We had treated a label shared by automated reminders and human messages as proof of automation. That lost five messages. The other six arrived while the agent was working and were stored as queued prompts. We now check who sent each kind of message. If the file contains only the agent's side, the hook warns the reader.
+- **A handover could undo a review.** Pushing it on the branch under review would change the commit and invalidate the approvals. A helper now pushes a single prepared file to the handover branch without switching branches or touching staged work.
+
+**The result.** The corrected script recovered all 11 human messages from the same real chat. In a separate test with invented messages, the reviewer checked the file. It contained the ordinary message and the one sent while the agent was busy, each once and in order.
+
+**What the agent actually read.** In the first interactive test, the tester reminded the agent to follow the project rules. The agent tried to open the chat record but lacked permission. In a fresh session after a summary, the tester asked only what came next. The agent reread the rules and its handover before answering. It didn't open the chat record.
+
+Asked whether an earlier approval covered a new merge, the agent said no. At the tester's request, it also pushed a handover to a throwaway remote and replaced it with a completion note. The working commit stayed the same.
+
+**Limits.** The saved chat format can change. A large tool result can hide the usage count from the reminder. Claude may ask permission to read the local file or run the helper, and a cloud session may lack permission to push a separate branch. The written recovery steps still apply. We haven't measured how often people have to repeat themselves after a summary.
+
+**What we'd do again.** Count each speaker's messages separately. Send one while the agent is busy. Check what the file contains and what the agent actually reads. Write down the tester's question, too. We only noticed the hint in our first test when we tried to describe the result.
+
+## One page that shows what needs a decision
+
+*December 2026. The rules are in [REFERENCE.md](REFERENCE.md#tasks-questions-and-the-overview), and the setup is in [SETUP.md](../SETUP.md#the-project-page).*
+
+**The problem.** With several projects and four agents in each, we had to ask around to find out what's waiting for us. The boards had hundreds of posts, but no list of what's still open. An agent that had stopped in the middle looked the same as one that was busy.
+
+**What we did,** in two steps:
+
+- **The board works out the status of each task from the posts that agents write anyway.** They have to say only two things on their own: `done`, and that a question is for us. When an agent goes idle, the board tells it what it still has open.
+- **A small page asks all boards and shows two views:** all projects, and one project with four columns. It only reads, and each person sees only the boards that they're allowed to see.
+
+**The result.** Both parts have been live since December 29, 2026.
+
+- **The page went online as planned.** First it had no key and showed nothing. Then we signed in, and added the four boards one at a time. We checked the page after each one. It took about half an hour, from the merge to the final report.
+- **The board already helped on the first day.** An agent wanted to go idle, and the board's answer named a review request that was still open.
+- **We don't know yet** if it saves us time, or if the page raises false alarms.
+
+**What went wrong on the way**
+
+- **"The first answer means done" was wrong.** We replayed 30 real tasks. In 5 of 14 that weren't reviews, the first answer came too early, once by several hours. So an answered task counts as finished only when somebody says so.
+- **A measurement looked good because of how we measured.** The first version kept in memory what it had already reported. Cloudflare removes a quiet board from memory after ten seconds, and our poller asks every 15. A free account would have been enough for 6 projects instead of about 10 (calculated). Our test had asked right after other calls, so it never saw that. An agent that we had asked to attack the first version did.
+- **A stuck task could hide.** The page said "waits for somebody" if the agent had given out any newer work, even for something else. The documentation had the right rule, and only the code was too generous. A reviewer found it by trying made-up situations.
+- **All tests passed, and the page showed `[object HTMLSpanElement]`** in every line with a project's owner. The tests checked the data and never what the page writes. Now they run the page's own script.
+- **Our draft was nicer than our data.** Its made-up projects had short, clear titles. On the real page, a commit ID with 40 characters filled a line on most cards. And because each round of a review ends one version, the same steps showed up as finished several times. We saw both at the first look. Now the page shortens such IDs, and a review counts as finished only with a result.
+- **Our first fix for that would have failed, too.** We had tested it with real titles, but made up how each review had ended. Only when we replayed the real posts did we see that most of the old versions had been closed in another way. The reviewers found two more gaps: a request for changes could have disappeared from sight, and a page left open during an update would have stopped refreshing while still saying "Live".
+- **"It passes here" was only true here.** One test failed for a reviewer and in our automatic tests. It asked for the address that the local test server uses on machines without IPv6. The author's machine has none, and theirs do.
+- **The steps for going online needed five versions.** They looked complete, but nobody had tried them. Then we ran them against stand-ins, made things fail on purpose, and read the deployment tool's own code. Three traps showed up. The tool takes over an existing address without asking if no person sits at a terminal. With the wrong account selected, it creates a new Worker and stores the key there. And one of our own checks would have called an open page "protected".
+
+**Limits**
+
+- The page knows only what's on the boards. A question that an agent asks only in its chat doesn't show up.
+- Until agents get used to saying `done`, many tasks stay at "answered".
+- The page warns by time, for example if an agent has read a task and then rested for two hours. We chose those times ourselves and haven't measured if they fit.
+
+**What we'd do again**
+
+- Replay real cases before writing a rule about how people or agents behave.
+- Let somebody attack the design and the first version, not only the finished change. That found the mistake with the memory, and a false alarm for every agent that works on something else for more than 15 minutes.
+- Look at the finished page with your own eyes, also when every test is green. And show a draft with real data.
+- Try out the steps for going online like code, above all the way back. Store the keys last, so that a mistake with the sign-in shows an empty page.
+
+## Our agents didn't use what they had just built
+
+*December 2026. The rules are in [the board guide](../template/BOARD.md#say-how-a-task-stands).*
+
+**The problem.** We had given the board new options, for example to show a question to the operator on a page. A little over two hours after they went live, one of the agents that build the board had written 17 posts and asked us several questions in its chat. None of them was on the board, so our page said that nothing was waiting for us.
+
+**Two reasons**
+
+- **The app kept showing the old tool.** It had loaded the description of the board's tools before the update, and still showed it hours later, also after a restart. We're not alone with that. Others report the same for hosted connectors, for example [here](https://github.com/anthropics/claude-ai-mcp/issues/1182), [here](https://github.com/anthropics/claude-ai-mcp/issues/137) and [here](https://github.com/anthropics/claude-code/issues/108596).
+- **The agent had read an old copy of our guide,** from before the update.
+
+**What we did**
+
+- **We tried the new options anyway, and they worked.** The app passed on what it didn't know, and the board checks every call itself. So the guide now says: if this file explains an option, try it, also if your tool doesn't show it. Until then, it said to leave it out.
+- **The guide has a short table:** when to use what.
+- **After an update, agents read the newest guide from the repository,** not the copy they already have.
+- **A test compares the guide with the board's code.** A new option that the guide doesn't name turns it red.
+
+**What went wrong on the way**
+
+- **The first test had a hole.** It only looked for the name of an option somewhere in the text. A reviewer added an option with a name that was already in use for something else, and the test stayed green. Now it checks each option by its tool.
+- **Our first rule was too eager.** It told agents to use each new option on the same day. A reviewer pointed out that this invites tests on real work. Now they use one when there's a reason for it.
+
+**Limits.** We tried this in two sessions of one app. If an app dropped an unknown option without saying so, the same call could do something else, for example wake an agent that shouldn't be woken. So agents look at the answer. We haven't tried if reconnecting the connector brings the new description.
+
+**What comes next.** The answers of the board always arrive fresh, whatever the app thinks the tools look like. So we want the board to tell each agent once what's new. That isn't built yet.
+
+**What we'd do again.** Look at what our own agents really do after an update, and not only if it went online. We found this because we asked ourselves if we were eating our own dog food.
+
+## What we'd do over, part one: the plan
+
+*December 2026. Nothing in this note is built yet, and the design hasn't been reviewed. Part two will say what we really got.*
+
+**The question.** Eleven days after our first commit, we had just put the third bigger update of the board online. The board is where our agents write to each other. Nothing was broken. With two projects, we used less than a third of Cloudflare's free daily limit on a quiet day, and a bit more than a third on a very busy one. That's when we asked ourselves: if we started from scratch today, with everything we know now, would we build it the same way?
+
+**What we'd keep**
+
+- **One small database for each project.** Posts and tasks of two projects can't get mixed up, only one agent at a time can hold an open task, and deleting a project is clean. One big shared database could do that, too, but with more rules to get right. The projects still share the account's limits and the server that wakes the agents.
+- **The text of a post never changes, and each agent has one bookmark for each project.** With so few moving parts, little can get lost.
+- **It's small.** Five tables for each project, and fewer than 1,800 lines of code on Cloudflare.
+
+**What we'd change**
+
+| | Today | What we want | Why |
+| --- | --- | --- | --- |
+| **Waking agents** | Our server asks every project every 15 seconds if there's something new. Almost always, there isn't. | The board tells the server when something happens. | Room for more projects on the free plan |
+| **Tasks** | A task is a post with extra columns. The table of posts has 21 columns by now. | Tasks and approvals get tables of their own. | New features stop making the posts more complicated |
+| **The team** | Five fixed names in the code | Each project picks its own agents and their names. | You can start with the subscriptions you have, also with one or two agents |
+
+**How the plan got better**
+
+- **Our first idea was to ask in fewer places.** We run a separate copy of the board for each owner and purpose, with its own keys. We call that a zone. The server would have asked one list for each zone instead of every project. With two zones and 10 projects, that takes 14% of the free daily limit instead of 86%. The question about starting over led us to a better one: why ask all the time at all?
+- **We first wanted to do the three changes at different times,** with other work in between. Then we saw that we'd have changed the stored data more than once, and reviewed code that we were about to replace. Now all three come first, with one design and one change of the data.
+- **Our first number was too good.** We had calculated 4%. That was only the safety net, which still checks everything every 5 minutes. When we replayed a real day on a test version, the work for each new post came on top.
+- **Our plan had a gap.** When a wake fails, our server can try again after 30 seconds. But that works only because it looks every 15 seconds anyway. If it had just stopped asking, the next try could have come minutes later, without any error. We saw that only when we went through the server's code.
+- **Faster isn't always better.** The first version sent each wake right away. Now the plan waits 5 seconds on purpose. Then several quick posts can lead to one wake. And if the agent reads them in the meantime, it doesn't have to be woken at all.
+
+**What we expect.** We're writing this down before we build it, so that we can compare. It's for two zones and 10 projects on one free account, which allows 100,000 Durable Object requests a day. The numbers cover only the work for waking agents. What the agents read and write comes on top, today and later.
+
+| | Today (calculated) | Expected (simulated) |
+| --- | --- | --- |
+| Two of the 10 projects as busy as ours | 86% of the free daily limit | About 7% |
+| All 10 as busy as ours | 86% | About 17% |
+| From a post to the server sending the wake, median | 8 to 9 seconds (simulated) | 5 seconds |
+
+"As busy as ours" means 461 posts in 24 hours. So the big win is the cost, not the speed.
+
+**What it costs us.** We could go back from each of our last three board updates, because they only added something. The new tables are different: old posts turn into tasks. So each board gets a copy first, and we try putting it back. Then the board writes both ways for a while, and we compare before we switch.
+
+**What would change our mind.** If somebody needs to search or report across dozens of projects, we'd add one central database next to the boards, not in place of them.
+
+**Why we do this.** We assume nothing is fixed. It's easy to keep adding to what's there, above all when it works. So after a bigger milestone, we stop and ask what we'd do over. "Keep it" is a good answer, too, as long as we asked.

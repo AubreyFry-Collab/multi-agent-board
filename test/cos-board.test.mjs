@@ -104,6 +104,7 @@ test("parseArgs and buildRequest support every CoS REST subcommand", () => {
   };
 
   // projects
+  assert.deepEqual([buildRequest(parseArgs(["overview"]), ctx)].map(({ method, url }) => [method, new URL(url).pathname]), [["GET", "/api/overview"]]);
   const rProjects = buildRequest(parseArgs(["--zone", "zone-b", "projects"]), ctx);
   assert.equal(rProjects.method, "GET");
   assert.equal(rProjects.url, `${origin}/api/projects`);
@@ -138,6 +139,13 @@ test("parseArgs and buildRequest support every CoS REST subcommand", () => {
 
   assert.deepEqual([["--wake"], ["--no-wake"], []].map(flags =>
     JSON.parse(buildRequest(parseArgs(["post", "sample", "--to", "all", "--body", "x", ...flags]), ctx).body).wake), [true, false, undefined]);
+  // done says whether the task that the post replies to is finished. Without the flag, the post says nothing about it.
+  assert.deepEqual([["--done"], ["--not-done"], []].map(flags =>
+    JSON.parse(buildRequest(parseArgs(["post", "sample", "--to", "claude1", "--reply-to", "7", "--body", "x", ...flags]), ctx).body).done), [true, false, undefined]);
+  for (const [to, kind] of [["operator", "note"], ["all", "plan"]]) {
+    const { body } = buildRequest(parseArgs(["post", "sample", "--to", to, "--kind", kind, "--title", "t", "--body", "x"]), ctx);
+    assert.deepEqual(JSON.parse(body), { to, body: "x", title: "t", kind });
+  }
 
   // register
   const rReg = buildRequest(parseArgs(["register", "sample", "--status", "busy", "--replace"]), ctx);
@@ -209,15 +217,15 @@ test("a refused command says how to call it, without repeating what was typed", 
   const secret = "tok_" + randomUUID();
   for (const [args, error, usage] of [
     [["read", "--project", secret], "invalid_project_id", /^read <project_id> \[--since-seq N\].*\nread <project_id> --post N$/],
-    [["--zone", "read", "post", "sample", "--text", secret], "unknown_flag", /^post <project_id> --to <target> .*\[--wake \| --no-wake\]$/],
+    [["--zone", "read", "post", "sample", "--text", secret], "unknown_flag", /^post <project_id> --to <target> .*\[--wake \| --no-wake\] \[--done \| --not-done\]$/],
     [["heartbeat", "sample", "--status", secret], "invalid_status", /^heartbeat <project_id> --status <idle\|busy\|offline>$/],
     [["agents"], "missing_project_id", /^agents <project_id>$/],
     [["zone", secret], "unexpected_arguments", /^zone$/],
-    [[secret], "unknown_command", /^zone\nprojects\nagents <project_id>\nread .*\nheartbeat .*$/s],
+    [[secret], "unknown_command", /^zone\nprojects\noverview\nagents <project_id>\nread .*\nheartbeat .*$/s],
     // The right command after a wrong flag, and a text that is also a command.
-    [["--zone=" + secret, "post", "sample", "--to", "all"], "unknown_command", /^zone\nprojects\n.*\nheartbeat .*$/s],
-    [["send", "sample", "--message", "zone"], "unknown_command", /^zone\nprojects\n.*\nheartbeat .*$/s],
-    [["--zone"], "missing_value:--zone", /^zone\nprojects\n.*\nheartbeat .*$/s],
+    [["--zone=" + secret, "post", "sample", "--to", "all"], "unknown_command", /^zone\nprojects\noverview\n.*\nheartbeat .*$/s],
+    [["send", "sample", "--message", "zone"], "unknown_command", /^zone\nprojects\noverview\n.*\nheartbeat .*$/s],
+    [["--zone"], "missing_value:--zone", /^zone\nprojects\noverview\n.*\nheartbeat .*$/s],
   ]) {
     const out = [], err = [];
     assert.equal(await runCli(args, { env: {}, stdout: s => out.push(s), stderr: s => err.push(s) }), 1);

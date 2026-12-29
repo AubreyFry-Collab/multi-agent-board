@@ -3,7 +3,7 @@ const claude = /^session_[A-Za-z0-9_-]+$/;
 const codex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const other = /^[A-Za-z0-9][A-Za-z0-9_-]{0,199}$/;
 
-// Only launcher-recorded Cloud Agent IDs may enter a Cursor API path.
+// Validate the full Cloud Agent ID before using it in a Cursor API path.
 /** @param {unknown} id */
 export function validCursorAgentId(id) {
   return typeof id === "string" && /^bc-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);

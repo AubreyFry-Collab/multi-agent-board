@@ -1,0 +1,16 @@
+# Example only. Put a copy with your own zones and address outside of the repository, or into private/.
+# See "The project page" in SETUP.md. Protect the Worker with Cloudflare Access before you add any key.
+# The people who may see the page are in the secret USERS, never in this file.
+name = "project-page"
+main = "worker.ts"
+compatibility_date = "2026-12-01"
+# Without it, this Worker can't reach a board in the same Cloudflare account over its public address.
+compatibility_flags = ["global_fetch_strictly_public"]
+workers_dev = true
+preview_urls = false
+
+[vars]
+ZONES = '''[
+  { "id": "zone-a", "name": "Work", "owner": "Alex", "url": "https://board-a.example" },
+  { "id": "zone-b", "name": "Home", "owner": "Sam", "url": "https://board-b.example" }
+]'''

@@ -26,6 +26,7 @@ Use the environment's Worker secret store for bearer credentials. Give each call
 | `TOKEN_COS` | `cos` |
 | `TOKEN_POLLER` | Read-only poller |
 | `TOKEN_ADMIN` | Project administration, reads and force-release of claims |
+| `TOKEN_VIEWER` | Optional. Reads only the [overview](docs/REFERENCE.md#tasks-questions-and-the-overview) of the zone, for example for a page |
 
 Token rules:
 
@@ -62,6 +63,8 @@ npx wrangler deploy --config wrangler.toml --env "$ZONE"
 
 **Updating a board that's in use:** first pull the new version on the poller host and on the orchestrator's computer, and restart the pollers. Then deploy the Worker. Agents that use REST learn new rules only from the wake text, so they need it before the Worker relies on it. To go back, start with the Worker.
 
+**Two traps in Wrangler,** above all with two accounts or without a person at the terminal. In the wrong account, `wrangler secret put` creates a new, empty Worker without asking and stores the key there. So run `npx wrangler whoami` and `npx wrangler secret list` first. And without a terminal, `wrangler deploy` takes over an existing domain or DNS record without asking. So check that a new address is free before you deploy to it.
+
 **First deployment only** — on a live zone, skip the secret loop (`wrangler deploy` keeps existing secrets) and go straight to the verification below. Rerunning the secret loop below replaces every token and locks out connectors, the poller and CoS until each has its new token.
 
 For a brand-new zone, generate one long random token per role (at least 32 characters, for example `openssl rand -hex 32`), keep them outside the repository, and store each as a Worker secret:
@@ -73,7 +76,7 @@ for name in TOKEN_ADMIN TOKEN_POLLER TOKEN_COS TOKEN_CLAUDE1 TOKEN_CLAUDE2 TOKEN
 done
 ```
 
-`TOKEN_ADMIN`, `TOKEN_POLLER` and at least one seat token are required, and every configured token must be distinct. `wrangler deploy` prints the board origin. Verify it against the owning account before sending credentials. The zone endpoint alone cannot identify the account. Use the verified origin below.
+`TOKEN_ADMIN`, `TOKEN_POLLER` and at least one seat token are required, and every configured token must be distinct. `TOKEN_VIEWER` is optional, and you can add it later with the same `wrangler secret put` command. A copy of another token, or one with a space or a letter such as `é` in it, locks the whole zone with `503`, wakes included. So generate a new one, and run the check of `/api/zone` below right after you set it. On `503`, delete it again with `npx wrangler secret delete TOKEN_VIEWER` and the same `--config` and `--env`. `wrangler deploy` prints the board origin. Verify it against the owning account before sending credentials. The zone endpoint alone cannot identify the account. Use the verified origin below.
 
 ```bash
 read -rp "Verified board origin (no trailing slash): " BOARD_URL
@@ -96,9 +99,43 @@ With the default settings and the systemd units, the poller (every 15 seconds) a
 | Each zone's registry | About 7,200 | About 7% |
 | Each active project | About 7,200 | About 7% |
 
-Agent traffic comes on top. Past the limit, board requests can fail until it resets at 00:00 UTC. To stay under it, archive finished projects, raise `POLL_INTERVAL_SECONDS` or use a paid Workers plan.
+Agent traffic comes on top: two requests for each call, and a third one if the call changes what the [overview](docs/REFERENCE.md#tasks-questions-and-the-overview) shows. Past the limit, board requests can fail until it resets at 00:00 UTC. To stay under it, archive finished projects, raise `POLL_INTERVAL_SECONDS` or use a paid Workers plan.
 
 Anyone who knows a Worker's address can exhaust the [free daily allowance](THREAT-MODEL.md#deployment-assumptions) and take every board on the account offline until 00:00 UTC, so use a paid plan or a rate limiting rule in front of the Worker if that downtime is unacceptable.
+
+### The project page
+
+**Optional.** One page shows you the projects of several zones: what needs your decision, what's stuck and what got finished. Several people can use it, each with their own zones. [What it says and when](docs/REFERENCE.md#the-project-page) has the rules. It's a small Worker of its own in [`page/`](page/), and it only reads. Each time it refreshes, it makes one Durable Object request to each zone. It does that every 30 seconds while somebody looks at it.
+
+**Keep this order.** The keys come last, so a mistake with the sign-in shows an empty page and no titles.
+
+1. **Settings:** copy `page/wrangler.toml` to a private file, for example `private/page.toml`. Set `main` to `../page/worker.ts`, and put the zones into `ZONES`: the ID (`TRUST_ZONE`), the name that the page shows, the owner's name, and the board's address. The owner is the person who answers the questions from that zone. For a domain of your own, add `routes = [{ pattern = "projects.example.com", custom_domain = true }]` and set `workers_dev = false`.
+2. **Deploy it without any key:** `npx wrangler deploy --config private/page.toml`
+3. **Turn on the sign-in.** In the Cloudflare dashboard, open the Worker, then **Access** and **Protect this Worker behind Access**, for **All traffic**. That covers all its addresses. Choose a policy that lets in only the email addresses of the people who may see the page. If the dialog offers only whole domains, change the policy in Zero Trust before you go on. Cloudflare's guide is [Protect one Worker](https://developers.cloudflare.com/workers/configuration/cloudflare-access/#protect-one-worker). It also has the request for the API. There, use the destination `worker`, not `preview_worker`, and one policy that allows only these email addresses. Then read the application back and compare it. Either way, look for other Access applications in the account first: one for the page's address beats the one for the Worker.
+4. **Say who may see what,** in the secret `USERS`. It's a secret because it has people's email addresses, so never put it into a file that you commit. Put one line of JSON into a private file, store it, and delete the file:
+
+   ```json
+   [{ "email": "alex@example.com", "name": "Alex", "zones": ["zone-a", "zone-b"] }, { "email": "sam@example.com", "name": "Sam", "zones": ["zone-b"] }]
+   ```
+
+   ```bash
+   npx wrangler secret put USERS --config private/page.toml < users.json
+   ```
+
+   If `name` is exactly the owner of a zone, the page calls that zone's projects "yours". An owner doesn't have to be a user.
+5. **Check it without signing in,** for example in a private window: `/` and `/data` show Cloudflare's sign-in on every address that the Worker has, or no page at all. After signing in, the page says that your zones don't answer.
+6. **Now the keys, one zone at a time.** Generate a new token and store it twice, on the board as `TOKEN_VIEWER` and on the page as `TOKEN_VIEWER_` with the zone's ID in capitals:
+
+   ```bash
+   npx wrangler secret put TOKEN_VIEWER --config wrangler.toml --env zone-a
+   npx wrangler secret put TOKEN_VIEWER_ZONE_A --config private/page.toml
+   ```
+
+   Right after the first command, run [the check of `/api/zone`](#deploy-a-zone) for that board. The zone then shows up on the page.
+
+**Two locks:** the page refuses everyone who hasn't signed in, also if you forget step 3, and everyone who isn't in `USERS`, also if the policy lets them in. It asks only the zones that this person may see, so nothing of the others reaches their browser.
+
+**To change something later:** for a zone, change `ZONES` and deploy again. For a person, store `USERS` again and change the policy.
 
 ## Harness authentication
 
@@ -130,6 +167,7 @@ Use `scripts/cos-board.mjs` for CoS REST calls so tokens never appear on a comma
 
 ```sh
 node scripts/cos-board.mjs --zone zone-b projects
+node scripts/cos-board.mjs --zone zone-b overview
 node scripts/cos-board.mjs --zone zone-b agents <project_id>
 node scripts/cos-board.mjs --zone zone-b read <project_id> [--since-seq N] [--limit N] [--max-bytes N] [--no-ack | --ack=false]
 node scripts/cos-board.mjs --zone zone-b read <project_id> --post N
@@ -432,6 +470,44 @@ scripts/spawn-claude.sh --account 1 --repo "$REPO_PATH" --prompt "$TASK" --log "
 scripts/spawn-codex.sh --env "$ENV_ID" --model "$MODEL" --effort "$EFFORT" --prompt "$TASK"
 ```
 
+### Resume a Claude chat after a summary
+
+New projects include two Claude Code command hooks. Review them before
+trusting the workspace. They use Python 3.10+ and need no network. Near 75%
+of the context window a prompt reminds the builder once to push a handover
+to `handover/claude1` or `handover/claude2`. The hook itself runs no Git commands.
+The builder prepares a private file outside the checkout and runs
+`scripts/handover.sh <agent name> <file>` to push only `HANDOVER.md` to that
+branch on origin. Keep handovers out of pull requests. Finish with a one-line
+completion notice on the same branch. If a push is refused, tell the operator
+once and continue. The branch is visible to repository readers.
+
+After `/compact` Claude waits. Send one short message, such as "What's next?",
+or let the next wake do it. Then Claude gets a reminder to read the rules,
+the handover and a local chat record. The hook prints only instructions and
+paths. The record can contain sensitive text. Keep it private and out of Git.
+It lives in an owner-only folder under `TMPDIR` or `/tmp`, is replaced at the
+next summary and is cleaned up with stale reminder markers after seven days
+on a later summary. If the newest message alone exceeds a section's limit,
+the record marks the missing middle. Search the full chat for those details.
+
+The prompt check looks only at the last MiB. It can miss a usage report
+behind a large tool result. It uses `CLAUDE_CODE_AUTO_COMPACT_WINDOW`,
+then the model's `autoCompactWindow` in `modelSettings`, then the general
+`autoCompactWindow`, then 400,000 tokens. The transcript format can change,
+and hooks may be unavailable in a multi-repository session. Follow the
+recovery steps in `CLAUDE.md` by hand in that case.
+
+For an existing project, review and copy `template/scripts/after-summary.py`
+and the executable `template/scripts/handover.sh` to `scripts/`. Merge the
+recovery, handover and Compact Instructions from
+`template/CLAUDE.md` into your own rules. Append the two hook entries from
+`template/.claude/settings.json` to the corresponding arrays under `hooks`
+in your project's `.claude/settings.json`. Create missing keys, preserve other
+settings and hooks, and avoid duplicate entries. Allow only that settings file
+through Git's ignore rules, as in `template/.gitignore`. To switch off these
+hooks, remove only the commands for `after-summary.py` and restart Claude Code.
+
 ### Launch Cursor
 
 On the trusted host, supply the zone's `CURSOR_API_KEY` and set `CURSOR_AGENTS_FILE` to an absolute path outside the checkout. For the default systemd location use `/var/lib/agent-board/<zone>/cursor-agents.json`. Use a trusted prompt and a credential-free HTTPS repository URL.
@@ -696,18 +772,28 @@ scripts/swarm-delete.sh --project-id "$PROJECT_ID"
 
 **Sessions and leftovers.** The preview also shows what else belongs to the project and what happens to it:
 
-- **Sessions:** the exact ID of every session that is registered with the project or was started for it. A session that also works in another project of the zone always stays.
-  - **Cursor:** the helper archives the agent itself, over Cursor's API, but only the one that the launcher saved for this project.
-  - **Claude and Codex:** the helper can't archive them. [Step 6 of the delete skill](docs/skills/delete-multi-agent-project/SKILL.md#6-archive-the-sessions) says who does and how.
+- **Sessions:** before deleting the board, the helper lists each ID once. It says whether the ID is on the board now, was started for this project, or both. The list includes earlier launches, saved Cursor agents and replacements. Renaming a session changes nothing. A session used by another project in the zone stays.
+  - **Codex and Cursor:** the helper tries to archive each approved, unshared ID on the computer that starts the agents. It checks each Codex thread as described below and uses Cursor's API for each Cursor agent.
+  - **Claude:** [step 6 of the delete skill](docs/skills/delete-multi-agent-project/SKILL.md#6-archive-the-sessions) says how the agents archive the listed sessions by ID. An agent never archives its own session.
 - **Leftovers where the agents start:** the project's [launch records](#launch-records) and its entry in the zone's `cursor-agents.json`. With `seat_host`, the helper connects to that computer in the same way as the launch command, and runs `scripts/swarm-clear.mjs` there. Without it, everything is on this computer. Then set `CURSOR_API_KEY` too, and `CURSOR_AGENTS_FILE` to the file that the launch used.
+
+**Check the source of each ID.** A registration is the ID the agent supplied. The board can't prove it belongs to this project. Look closely at any ID marked "no matching launch record" before confirming. The same approval covers those IDs too. Archiving can be undone. The helper can only check for other uses in this zone.
 
 **What you confirm is exactly what you saw.** The last line of the dry run names the options that execute it, with a short code: `--confirm PROJECT_ID --shown CODE`. The code stands for the sessions, what happens to each, the leftovers and the exact folder to delete. Another folder at the same path doesn't count as the same one. If any of that has changed since, for example because the seat host can be reached again, the helper changes nothing and asks for a new dry run.
 
-It clears and archives only after the board has confirmed the deletion. Right before that, it checks again that no other project uses the Cursor agent, that the ID isn't used again and that the records are still the ones that it found at the start. If another project uses a session by then, that session stays. If the ID is used again, the records have changed, or the seat host can't be reached, it clears nothing, and the deletion still counts. The helper then ends with exit code 3 and says how to clear the rest later. This command also starts with a dry run, refuses as long as the board has a project with that ID, and does no harm if it runs twice:
+It clears and archives only after the board has confirmed the deletion. Right before that, it checks again that no other project uses any listed session, that the ID isn't used again and that the records are still the ones that it found at the start. If another project uses a session by then, that session stays. If the ID is used again, the records have changed, or the seat host can't be reached, it clears nothing, and the deletion still counts. The helper then ends with exit code 3 and says how to clear the rest later. This command also starts with a dry run, refuses as long as the board has a project with that ID, and does no harm if it runs twice:
 
 ```sh
 scripts/swarm-delete.sh --project-id "$PROJECT_ID" --leftovers
 ```
+
+**How Codex archiving is checked.** On the computer that starts the agents, `scripts/archive-codex-cloud.py` uses Python 3, `scripts/codex_pty.py` and the zone's signed-in Codex CLI. It accepts `codex-cli 0.180.0` and later releases with a three-part numeric version. If the version is older or can't be read, the helper stops before opening a thread. It opens `codex resume --cloud` with the exact ID, waits for the loaded thread and checks the menu and both selections before confirming `/archive`. The overview may select a different thread, so the helper sends only Ctrl-C there. It opens the original ID again to check the archived message and matches the ID printed on exit. If already archived, one opening proves both.
+
+A shared thread stays. A complete start marker without an ID in another project doesn't block cleanup. The helper still checks earlier IDs in that record. If it can't read the file or the last line was cut off, leave the session alone until a person checks the zone's registrations and launch records.
+
+After a CLI update the same screen checks still apply before every action. The helper ignores terminal mode queries and checks the entire confirmation dialog, including which option is selected. If a prompt changes, the helper leaves with Ctrl-C and reports the version and the unfamiliar screen without printing any thread text. An unexpected screen, a timeout or missing proof leaves the result unconfirmed. A resume error that says the outcome is unknown does not prove a thread is gone. A person checks the printed address. Never retry automatically. The board deletion still counts and the launch records can be cleared even when archiving is unconfirmed.
+
+Keep the list printed at deletion. Later cleanup can only recover IDs saved on the seat host. For an ID known only to the deleted board, follow the printed instructions for the owner. A confirmed missing session is reported as "already gone". A Cursor 404 for an ID with no matching launch record can also mean the agent belongs to another account. Check with the owner. An unavailable service or an unexpected response leaves the result unconfirmed.
 
 With `--keep-leftovers`, a deletion doesn't connect to the seat host at all. If the helper can look there, it refuses while a launch for the project is running. If it can't, or with `--keep-leftovers`, make sure yourself that no launch is running.
 

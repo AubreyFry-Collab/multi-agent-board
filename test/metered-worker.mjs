@@ -33,7 +33,22 @@ export class ProjectRegistry extends metered(Registry) {
     const registry = this.drain();
     const names = ids.map(id => this.lookup(id).board_name);
     this.drain(); // Exclude only the test harness's address lookups.
-    return { registry, names };
+    const { reports } = this;
+    this.reports = 0;
+    return { registry, names, reports };
+  }
+
+  // Lose the next reports, as if the connection broke.
+  reports = 0;
+  lost = 0;
+  lose(count) { this.lost = count; }
+  report(...args) {
+    this.reports++;
+    if (this.lost > 0) {
+      this.lost--;
+      throw new Error("private detail");
+    }
+    return super.report(...args);
   }
 }
 
@@ -52,7 +67,16 @@ export class ProjectBoard extends metered(Board) {
       FROM seq`, count, now, now);
     sql.exec(`INSERT OR REPLACE INTO reads (agent_id, last_read_seq)
       SELECT agent_id, (SELECT MAX(id) FROM posts) FROM agents`);
+    this.changed(); // These rows didn't come through the board, so it has to hear of them.
     return sql.exec("SELECT COUNT(*) AS n FROM posts").one().n;
+  }
+
+  // For what an older Worker leaves behind.
+  exec(text) { this.ctx.storage.sql.exec(text); }
+
+  // Wait until the report to the registry is through, so that it's never measured by chance.
+  async settle() {
+    while (this.reporting) await scheduler.wait(5);
   }
 
   // Move posts, leases and offer windows into the past without releasing any claims.
@@ -201,20 +225,34 @@ function activation(agent_id) {
   return { harness: agent_id, account: null };
 }
 
+const names = new Map();
+
 export default {
   async fetch(request, env) {
     const match = /^\/metered\/([a-z]+)$/.exec(new URL(request.url).pathname);
     if (!match) return worker.fetch(request, env);
-    const { id, ids, explain, count, post, slots, seed, seats, ms } = await request.json();
+    const { id, ids, explain, count, post, slots, seed, seats, ms, text, args } = await request.json();
     const projects = env.REGISTRY.getByName("registry");
     if (match[1] === "drain") {
-      const { registry, names } = await projects.drainProjects(ids);
+      const { registry, names, reports } = await projects.drainProjects(ids);
       const boards = {};
       for (const [i, name] of names.entries()) boards[ids[i]] = await env.BOARD.getByName(name).drain(explain);
-      return Response.json({ registry, boards });
+      return Response.json({ registry, boards, reports });
+    }
+    if (match[1] === "lose") return Response.json(await projects.lose(count) ?? null);
+    if (match[1] === "address") return Response.json((await projects.lookup(id)).board_name);
+    if (match[1] === "report") return Response.json(await projects.report(...args) ?? null);
+    if (match[1] === "settle") {
+      // Look each address up only once, because the lookup counts as a row of the registry, too.
+      for (const project of ids) {
+        if (!names.has(project)) names.set(project, (await projects.lookup(project)).board_name);
+        await env.BOARD.getByName(names.get(project)).settle();
+      }
+      return Response.json({ ok: true });
     }
     const board = env.BOARD.getByName(match[1] === "replay" ? id : (await projects.lookup(id)).board_name);
     switch (match[1]) {
+      case "exec": await board.exec(text); break;
       case "seed": return Response.json(await board.seed(count));
       case "elapse": await board.elapse(ms); break;
       case "slots": await board.setSlots(post, slots); break;

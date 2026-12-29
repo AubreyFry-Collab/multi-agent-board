@@ -37,6 +37,7 @@ const deniedUntil = new Map<string, number>();
 export const limits = {
   seat: perMinute(1200),
   health: perMinute(120),
+  viewer: perMinute(120),
   async failed(key: string, now: number, env: Env) {
     const until = deniedUntil.get(key);
     if (until && now < until) return until - now;
