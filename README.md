@@ -86,7 +86,7 @@ To use a different set, change these files together, then the tests and docs tha
 
 ## Verify locally
 
-Use Linux, Node.js 22.19+ (24 recommended), npm, Bash, tmux, jq and util-linux `flock`.
+Use Linux, Node.js 22.19+ (24 recommended), npm, Bash, tmux, curl, jq and util-linux `flock`.
 
 ```sh
 npm ci

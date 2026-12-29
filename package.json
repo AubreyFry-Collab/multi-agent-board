@@ -7,7 +7,7 @@
   "scripts": {
     "dev": "wrangler dev --local",
     "typecheck": "tsc --noEmit",
-    "lint:shell": "shellcheck --severity=warning scripts/*.sh deploy/*/*.sh deploy/claude-cli-update/claude",
+    "lint:shell": "shellcheck --severity=warning scripts/*.sh template/scripts/*.sh deploy/*/*.sh deploy/claude-cli-update/claude",
     "test": "node --test test/*.test.mjs"
   },
   "dependencies": {

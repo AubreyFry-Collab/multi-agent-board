@@ -3,11 +3,11 @@ set -euo pipefail
 umask 077
 
 usage() {
-  echo 'Usage: spawn-claude.sh --account 1|2 --repo PATH --prompt TEXT [--model MODEL] [--effort low|medium|high|xhigh|max] [--permission-mode acceptEdits|auto|plan] [--log PATH]' >&2
+  echo 'Usage: spawn-claude.sh --account 1|2 --repo PATH --prompt TEXT [--name TITLE] [--model MODEL] [--effort low|medium|high|xhigh|max] [--permission-mode acceptEdits|auto|plan] [--log PATH]' >&2
   exit 2
 }
 
-account='' repo='' prompt='' log='' model='' effort='' mode='' check=false
+account='' repo='' prompt='' name='' log='' model='' effort='' mode='' check=false
 while (( $# )); do
   # Check the options below and exit without launching anything.
   if [[ $1 == --check ]]; then check=true; shift; continue; fi
@@ -16,6 +16,7 @@ while (( $# )); do
     --account) account=$2 ;;
     --repo) repo=$2 ;;
     --prompt) prompt=$2 ;;
+    --name) name=$2 ;;
     --log) log=$2 ;;
     --model)
       [[ $2 =~ ^[a-zA-Z0-9][^[:space:]]*$ ]] || usage
@@ -78,7 +79,7 @@ timeout 30 tmux -S "$socket_dir/tmux" -f /dev/null new-session -d -s create -x 2
   TERM=xterm-256color claude "$@" --setting-sources user
   printf "\nCLI_EXIT=%d\n" "$?"
   sleep 20
-' bash "${options[@]}" --cloud "$prompt" 9>&-
+' bash "${options[@]}" --cloud "$prompt" ${name:+--name "$name"} 9>&-
 # The title and the project's folder are on the screen too, and could contain another link. So the
 # real one must follow this message, with nothing but blank lines or punctuation in between, and
 # neither line may start with other words.

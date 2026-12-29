@@ -10,6 +10,7 @@ import { validProject, validZone } from "../src/rules.mjs";
 import { validCursorAgentId, validSession } from "../src/sessions.mjs";
 import { formatSafeError, loadConfig, parseEnvText, runCli } from "./cos-board.mjs";
 import { loadPrivateConfig } from "./private-config.mjs";
+import { onSeatHost, SAFE_WORD, seatHostAgentsFile } from "./seat-host.mjs";
 
 const SEATS = {
   claude1: { start: ["--spawn-claude", "1"], valid: id => validSession("claude", id), page: "https://claude.ai/code/" },
@@ -20,9 +21,6 @@ const SEATS = {
 // The options of swarm-start.sh that this command passes on. --env is missing on purpose, because it
 // could name another zone's Codex environment.
 const SETTINGS = ["claude-model", "claude-effort", "claude-permission-mode", "model", "effort", "cursor-model", "cursor-param"];
-// A remote command is read by a shell and then by systemd, so no word may contain a space, a quote,
-// "$" or "%".
-const SAFE_WORD = /^[A-Za-z0-9_.:/@=,+[\]-]+$/;
 const STATUS_LINE = /^(claude1|claude2|codex|cursor) ([A-Za-z0-9][A-Za-z0-9:_-]{0,199})((?: --(?:model|effort|permission-mode|param) [A-Za-z0-9_.:/@=,+[\]-]+)*) ?$/;
 // Why swarm-start.sh can stop. Its output can come from another computer, so only these texts are shown.
 const REASONS = [
@@ -150,19 +148,11 @@ function startSeats(...options) {
     return run("timeout", ["--kill-after=10", String(LAUNCH_SECONDS), start, ...target, "--directory", "-", ...options],
       { env, input: bundle, seconds: LAUNCH_SECONDS + 20 });
   }
-  const service = `agent-board-${zone}`;
-  const words = ["sudo", "-n", "systemd-run", "--quiet", "--wait", "--pipe", "--collect", `--uid=${service}`,
-    "-p", `EnvironmentFile=/etc/agent-board/${zone}.env`, "-p", `EnvironmentFile=-/etc/agent-board/${zone}-cursor.env`,
-    // systemd deletes the copy together with the private /tmp, however the launch ends.
-    "-p", "WorkingDirectory=/opt/agent-board", "-p", "PrivateTmp=yes", "-p", `RuntimeMaxSec=${LAUNCH_SECONDS}`,
-    `--setenv=TRUST_ZONE=${zone}`, `--setenv=CONNECTOR_NAME=${connector}`,
-    "/opt/agent-board/scripts/swarm-start.sh", ...target, "--directory", "-",
-    "--cursor-agents-file", `/var/lib/agent-board/${zone}/cursor-agents.json`, ...options];
-  if (!words.every(word => SAFE_WORD.test(word))) fail("The command for the seat host has a character that isn't allowed. Check CONNECTOR_NAME.");
-  // The program that connects gets none of the zone's settings or tokens.
-  const { HOME, PATH, USER, SSH_AUTH_SOCK } = process.env;
-  return run(seatHost[0], [...seatHost.slice(1), words.map(word => `'${word}'`).join(" ")],
-    { env: { HOME, PATH, USER, SSH_AUTH_SOCK }, input: bundle, seconds: LAUNCH_SECONDS + 20 });
+  const remote = onSeatHost({ seatHost, zone, seconds: LAUNCH_SECONDS, settings: [`CONNECTOR_NAME=${connector}`] },
+    "/opt/agent-board/scripts/swarm-start.sh", ...target, "--directory", "-", "--cursor-agents-file", seatHostAgentsFile(zone), ...options);
+  if (!remote) fail("The command for the seat host has a character that isn't allowed. Check CONNECTOR_NAME.");
+  const [program, args, ownEnv] = remote;
+  return run(program, args, { env: ownEnv, input: bundle, seconds: LAUNCH_SECONDS + 20 });
 }
 
 function knownReason({ stderr }) {
@@ -235,7 +225,8 @@ function nextStep(entry) {
   if (!valid(last)) return null;
   const where = page ? `Open ${page}${last}` : `Open the agent ${last} at https://cursor.com/agents`;
   if (session === null || status === "offline") {
-    return `${seat}: ${where} and send: "Your session ID is ${last}. Register it as session_id, then read the board."`;
+    const hint = seat.startsWith("claude") ? "A new Claude session may need a click or reply in the app to connect to the board. " : "";
+    return `${hint}${seat}: ${where} and send: "Your session ID is ${last}. Register it as session_id, then read the board."`;
   }
   return `${seat}: the board has another session than the last launch. The operator first decides which one stays. Archive nothing before that.\n`
     + `    If the one on the board stays (${session}): make sure that ${last} is gone, or archive it. Then nothing else is needed.\n`
@@ -245,7 +236,12 @@ function nextStep(entry) {
 
 function showSeats(seats, withSettings) {
   for (const entry of seats) {
-    console.log(`  ${entry.seat}: ${describe(entry)}` + (withSettings ? `. Settings: ${entry.used || "the account's own"}` : ""));
+    const { seat, last } = entry;
+    console.log(`  ${seat}: ${describe(entry)}` + (withSettings ? `. Settings: ${entry.used || "the account's own"}` : ""));
+    if (SEATS[seat].valid(last) && seat !== "codex") {
+      const title = seat === "cursor" ? `${project.slice(0, 93)} cursor` : `${project} ${seat}`;
+      console.log(`    Expected launch title for ${last} is "${title}".`);
+    }
   }
 }
 
@@ -255,7 +251,7 @@ function showReplace(seats) {
   };
   show(seats.filter(entry => !registered(entry)),
     "To start one of these agents again, a person first has to make sure that no session is left from its last launch.",
-    "Look in the agent's account for a session whose title starts with its name and the project's name or ID. Then add:");
+    `Look in the agent's account for a session whose title names the project and the agent, such as "${project} ${seats[0].seat}". Then add:`);
   show(seats.filter(registered), "These agents are on the board, so leave them alone. Only if a person knows that a session is gone, replace it with:");
 }
 
@@ -326,7 +322,7 @@ if (!confirmed) {
   process.exit(0);
 }
 
-console.log(`Starting ${wanted.join(", ")}. This can take up to 8 minutes.`);
+console.log(`Starting ${wanted.join(", ")}. Allow up to 8 minutes for startup. The whole command allows 12 minutes, including registration.`);
 const launchStart = Date.now();
 const launch = await startSeats(...wanted.flatMap(seat => SEATS[seat].start), ...settings,
   ...before.seats.flatMap(({ seat, last }) => ["--replace", `${seat}=${last}`]));

@@ -256,11 +256,13 @@ describe("swarm-launch", { concurrency: 4, timeout: 90_000 }, () => {
       const done = await f.launch(...CONFIRM);
       assert.equal(done.status, 0, done.output);
       assert.match(done.output, /Done\. All of these agents are on the board: claude1, claude2, codex, cursor\n$/);
+      assert.match(done.output, /up to 8 minutes.*12 minutes, including registration/);
       assert.deepEqual(f.starts(), SEATS);
       for (const seat of SEATS) {
         const [started, id, ...rest] = f.record(seat);
         assert.match(started, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ-[0-9a-f]{8}$/);
         assert.match(id, seat === "cursor" ? /^bc-/ : new RegExp(FIRST[seat]));
+        if (seat !== "codex") assert.ok(done.output.includes(`Expected launch title for ${id} is "sample ${seat}"`));
         assert.deepEqual(rest, []);
       }
       for (const line of readFileSync(f.at("checkouts"), "utf8").trim().split("\n")) {
@@ -575,6 +577,7 @@ describe("swarm-launch", { concurrency: 4, timeout: 90_000 }, () => {
     const result = await f.launch(...CONFIRM);
     assert.equal(result.status, 1, result.output);
     assert.deepEqual(f.starts(), SEATS);
+    assert.match(result.output, /new Claude session may need a click or reply in the app.*claude2: Open/);
     assert.match(result.output, /claude2: Open https:\/\/claude\.ai\/code\/session_claude2_1 and send: "Your session ID is session_claude2_1\. Register it/);
     assert.match(result.output, /codex: Open https:\/\/chatgpt\.com\/local\/a0b1c2d3-0000-4000-8000-e0e0e0e00001 and send: /);
     const [, last] = /Then add:\n {2}--replace (claude1=\S+)\nNot every agent was started\.\n$/.exec(result.output);

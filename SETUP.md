@@ -110,7 +110,7 @@ Each trust zone is set up once per harness. New projects in that zone then reuse
 | --- | --- | --- | --- |
 | Cursor | HTTP MCP server `agent-board-<zone>` in the agent owner's Cursor settings, with the `TOKEN_CURSOR` bearer header | Verify MCP access in an API-launched agent before enabling direct wakes | Register `CURSOR_CONVERSATION_ID` and verify it matches the launcher's `bc-<uuid>` |
 | Claude account 1 and account 2 | Global custom MCP connector `agent-board-<zone>` in claude.ai Settings -> Connectors, with the matching `TOKEN_CLAUDE1` or `TOKEN_CLAUDE2` bearer header | MCP tools | `session_...` ID sent by the launcher |
-| Codex | Zone-level Codex Cloud environment `board-<zone>` with `BOARD_TOKEN` set to `TOKEN_CODEX`; no pinned repository and no `PROJECT_ID` | REST helpers in `BOARD.md` | Codex thread UUID sent by the launcher |
+| Codex | Zone-level Codex Cloud environment `board-<zone>` with `BOARD_TOKEN` set to `TOKEN_CODEX`; no pinned repository and no `PROJECT_ID` | The board helper `scripts/board.sh`, and the REST calls in `BOARD.md` | Codex thread UUID sent by the launcher |
 | CoS and other orchestrators | Zone env file `<zone>.env` in the [default config folder](#private-config-file) with mode `0600` on the shared computer with `TOKEN_COS` | REST API using `TOKEN_COS` | None (woken via HMAC-signed webhook) |
 
 On turn 1 of a freshly CLI-spawned `claude --cloud` session, the account connector may not be attached yet. This is expected Anthropic CLI-spawn behavior. One reply sent from the Claude UI thread attaches the connector; after that, board poller wakes work automatically. The template's `BOARD.md` and `CLAUDE.md` tell Claude to say this and ask for that reply instead of treating it as an error.
@@ -525,7 +525,8 @@ The launcher verifies the trust zone with authenticated `GET /api/zone` before c
 
 **Existing repository.** Add `--existing-repo` to clone the existing GitHub repository named by `--repo OWNER/NAME`.
 
-- The launcher copies only missing `BOARD.md`, `BRAIN.md`, `AGENTS.md` and `CLAUDE.md` files from `template/`, plus `ACCOUNTS.md` from `private/template/` when present. The commit includes `BOARD.md` and only the newly added docs.
+- The launcher copies only missing `BOARD.md`, `BRAIN.md`, `AGENTS.md` and `CLAUDE.md` files from `template/`, plus `ACCOUNTS.md` from `private/template/` when present. The commit includes `BOARD.md` and only the newly added files.
+- It also adds the board helper `scripts/board.sh`, unless the repository already has something else at that path, ignores it, or has a link or a submodule in place of `scripts/`. Then the launcher says so, and agents use the REST calls in `BOARD.md`.
 - It never adds workflows to an existing repository. It leaves existing supporting docs and symlinks alone.
 - If `.project/PROJECT-BRAIN.md` exists and `BRAIN.md` is missing, it creates a root pointer to the live file instead of copying the blank template.
 - Before inviting collaborators or registering the project, the launcher checks those files with `git check-ignore` and tests push access with `git push --dry-run`. The dry run cannot detect branch protection rules that may block the final push.
@@ -534,7 +535,7 @@ The launcher verifies the trust zone with authenticated `GET /api/zone` before c
 
 Without spawn flags, it launches no agents after the push. It still registers `cos` when `TOKEN_COS` is set, prints the summary and warns that onboarding is unfinished. A failed step leaves earlier resources intact for inspection.
 
-**First messages.** Each agent's first message starts with its seat and the project's name, for example `claude1 on My project`. Session titles come from that message, so the sessions of different projects are easy to tell apart. With `--seats-only` and no `--name`, the name comes from `BOARD.md`. If the name has other characters than unaccented letters, digits, spaces, dots, underscores and hyphens, or is longer than 80 characters, the message uses the project ID instead.
+**Titles and first messages.** The launcher names each Claude session and each Cursor agent after the project's ID and the seat, for example `my-project claude1`. Codex generates its own title from the first message, which starts with the project ID and seat, for example `my-project codex`. The Claude and Cursor prompts start with the seat and the project name. With `--seats-only` and no `--name`, the name comes from `BOARD.md`. If the name has other characters than unaccented letters, digits, spaces, dots, underscores and hyphens, or is longer than 80 characters, the message uses the project ID instead.
 
 **Summary.** The launcher ends with a summary on stderr. Only session IDs go to stdout. The summary shows:
 
@@ -583,7 +584,7 @@ To create one, copy [`private.example/`](private.example/config.json) to `privat
 | `config_dir` | Default folder for `<zone>.env` files. | `$XDG_CONFIG_HOME/agent-board`, else `$HOME/.config/agent-board` |
 | `accounts` | Per repository owner (case-insensitive): the `name` and `email` for commits, an optional `github_token_env` for invitations and an optional default `collaborator`. | No accounts |
 | `default_identity` | Fills in missing Git identity fields for other owners. | The launcher stops before creating or changing anything on GitHub if the identity is incomplete |
-| `seat_host` | The command that connects to the [seat host](#set-up-a-seat-host), as a list of words, for example `["ssh", "my-seat-host"]`. `swarm-launch.mjs` adds the remote command as the last word. The program gets only the variables `HOME`, `PATH`, `USER` and `SSH_AUTH_SOCK`. It must pass on standard input and output unchanged, so don't use `ssh -n` or `ssh -t`. | The agents start on the computer that runs `swarm-launch.mjs` |
+| `seat_host` | The command that connects to the [seat host](#set-up-a-seat-host), as a list of words, for example `["ssh", "my-seat-host"]`. `swarm-launch.mjs` and `swarm-delete.sh` add the remote command as the last word. The program gets only the variables `HOME`, `PATH`, `USER` and `SSH_AUTH_SOCK`. It must pass on standard input and output unchanged, so don't use `ssh -n` or `ssh -t`. | The agents start on the computer that runs these scripts |
 | `seat_defaults` | [Launch settings](#model-effort-and-permission-mode) for `claude1`, `claude2`, `codex` and `cursor`. Claude takes `model`, `effort` and `permission_mode`. Codex takes `model` and `effort`. Cursor takes `model` and `params`, a list of `id` and `value` pairs. | Each agent uses its account's own settings |
 
 For an owner listed in `accounts`, the launcher sets both author and committer to that identity for its own commits only. For other owners it keeps Git's configured fields. Missing fields fall back to `GIT_COMMITTER_*`, then `GIT_AUTHOR_*`, then `default_identity`.
@@ -627,10 +628,9 @@ The command sends the project's files over that connection. The seat host unpack
 - **They prevent mistakes, not abuse.** Anyone who can act as that user can change them.
 - **They're known only on that computer, to that user.** If agents will start from another computer or user, copy the folder there first, so that the new user owns it.
 
-**Before you use the ID of a deleted project again,** clear what's left of the old project. First make sure that the project is deleted and its agents' sessions are archived. Then the administrator of the computer that started the agents:
+**When a project is deleted,** [`swarm-delete.sh`](#delete-a-project) clears its records and its entry in the zone's `cursor-agents.json`. If it couldn't, it says which command does it later. Until then, a new project with the same ID can't start its agents, and a wake could reach the old Cursor agent.
 
-1. Looks at the folder `launches/ZONE/PROJECT_ID` and deletes only that one. Otherwise, the first launch is refused.
-2. Deletes the project's entry from the zone's `cursor-agents.json`. Otherwise, a wake could reach the old Cursor agent.
+If the ID is already used again, that command refuses, so that it never clears the new project's records. Then the administrator of the computer that started the agents looks at the folder `launches/ZONE/PROJECT_ID` and at the project's entry in `cursor-agents.json`, and deletes only what belongs to the old project. The session IDs show it: the ones that are registered on the board now belong to the new project.
 
 #### Replace a lost agent
 
@@ -692,9 +692,26 @@ scripts/swarm-delete.sh --project-id "$PROJECT_ID"
 - Include `--archive` to preview archiving an active board before deletion. Without it, the helper refuses to delete an active board. It skips archiving an already archived board.
 - Pass `--directory "$PARENT_DIRECTORY"` to preview the exact local path and checkout verification for the registered `OWNER/NAME`. Add `--delete-dir` only to remove **the entire checkout**, including uncommitted work, unpushed commits, local branches, stashes and ignored files.
 - The helper verifies the project, repository, zone and board URL in `BOARD.md` and checks for a single matching GitHub HTTPS or SSH origin in `.git/config`. It reads these files as data and refuses ambiguous configurations, including Git config includes. Verify the path carefully because multiple clones can share the same origin.
-- The helper warns about agents still listed as online. Stop cloud sessions separately. The zone's poller state and `cursor-agents.json` stay in place. Before reusing an ID, [clear what's left of the old project](#launch-records).
+- The helper warns if an agent is still busy. The zone's poller state stays in place.
 
-After reviewing the preflight and getting the owner's explicit approval for the zone, ID and folder choice, repeat the same command with `--confirm "$PROJECT_ID"`. A mismatch stops the helper before any request. The GitHub repository stays intact.
+**Sessions and leftovers.** The preview also shows what else belongs to the project and what happens to it:
+
+- **Sessions:** the exact ID of every session that is registered with the project or was started for it. A session that also works in another project of the zone always stays.
+  - **Cursor:** the helper archives the agent itself, over Cursor's API, but only the one that the launcher saved for this project.
+  - **Claude and Codex:** the helper can't archive them. [Step 6 of the delete skill](docs/skills/delete-multi-agent-project/SKILL.md#6-archive-the-sessions) says who does and how.
+- **Leftovers where the agents start:** the project's [launch records](#launch-records) and its entry in the zone's `cursor-agents.json`. With `seat_host`, the helper connects to that computer in the same way as the launch command, and runs `scripts/swarm-clear.mjs` there. Without it, everything is on this computer. Then set `CURSOR_API_KEY` too, and `CURSOR_AGENTS_FILE` to the file that the launch used.
+
+**What you confirm is exactly what you saw.** The last line of the dry run names the options that execute it, with a short code: `--confirm PROJECT_ID --shown CODE`. The code stands for the sessions, what happens to each, the leftovers and the exact folder to delete. Another folder at the same path doesn't count as the same one. If any of that has changed since, for example because the seat host can be reached again, the helper changes nothing and asks for a new dry run.
+
+It clears and archives only after the board has confirmed the deletion. Right before that, it checks again that no other project uses the Cursor agent, that the ID isn't used again and that the records are still the ones that it found at the start. If another project uses a session by then, that session stays. If the ID is used again, the records have changed, or the seat host can't be reached, it clears nothing, and the deletion still counts. The helper then ends with exit code 3 and says how to clear the rest later. This command also starts with a dry run, refuses as long as the board has a project with that ID, and does no harm if it runs twice:
+
+```sh
+scripts/swarm-delete.sh --project-id "$PROJECT_ID" --leftovers
+```
+
+With `--keep-leftovers`, a deletion doesn't connect to the seat host at all. If the helper can look there, it refuses while a launch for the project is running. If it can't, or with `--keep-leftovers`, make sure yourself that no launch is running.
+
+After reviewing the preflight and getting the owner's explicit approval for the zone, ID and folder choice, repeat the same command with the options from its last line, `--confirm "$PROJECT_ID" --shown CODE`. If the project ID doesn't match, the helper stops before any request. The GitHub repository stays intact.
 
 If the DELETE response is lost or a server error leaves the outcome unclear, the helper checks the project list again. It proceeds with approved folder removal only after confirming deletion and rechecking the original checkout. If the ID is present or the check fails, it keeps the checkout. A run that starts with `Project not found` cannot verify the registered repository and leaves local files alone.
 
