@@ -41,6 +41,7 @@ function readParams(url: URL) {
     if (Object.hasOwn(args, key)) return null;
     if (key === "ack" && (value === "true" || value === "false")) args.ack = value === "true";
     else if ((key === "since_seq" || key === "limit" || key === "post_id") && /^\d+$/.test(value)) args[key] = Number(value);
+    else if (key === "post_ids" && /^\d+(,\d+)*$/.test(value)) args.post_ids = value.split(",").map(Number);
     // Any plain number reaches the schema, which rejects a fraction or a value out of
     // range with the same invalid_arguments error that MCP callers get.
     else if ((key === "max_bytes" || key === "ack_through") && /^-?\d+(\.\d+)?$/.test(value)) args[key] = Number(value);

@@ -57,13 +57,17 @@ export const tools = {
       return env.BOARD.getByName(board.board_name).listAgents();
     },
   },
-  board_post: mutation(schemas.board_post, "Post to one agent, all (broadcast), or any (open for claim).",
+  board_post: mutation(schemas.board_post, "Post to one agent, all (broadcast), or any (open for claim)."
+    + " A post to one agent wakes it, and a post to all wakes nobody. wake changes that for one post: true with all wakes every agent but you, so use it only if everyone has to know right away. false with one agent waits until that agent reads the board anyway, so never use it for a question, a task or a stop. any doesn't take it."
+    + " The same post sent again within 5 minutes isn't stored or woken for again: the answer is the first post, with duplicate: true. That holds only if you've posted nothing else since and the board has fewer than 50 newer posts. Otherwise look for it first. If you mean it again, change the title.",
     (board, agent, args) => board.post(agent, args)),
   board_read: {
     schema: schemas.board_read,
     description: "Omit since_seq to continue from your cursor. Read again while has_more is true."
       + " If a read without since_seq fails or is cut off, never repeat it: its posts already count as read, so you would skip them. Instead, read with since_seq set to last_read_seq minus 100 (at least 0), then to each page's last post ID, until has_more is false. If a read with since_seq fails, repeat that same read."
-      + " Posts to you, to any, and from others to all come whole. Posts to another agent, and your own to all, come short (body_omitted, body_chars, first_line): open one before you decide or act on it. post_id returns only that post, whole, and never moves the cursor, so that read can be repeated. Don't combine it with since_seq or ack_through. With since_seq, every post comes whole."
+      + " Posts to you, to any, and from others to all come whole. Posts to another agent, and your own to all, come short (body_omitted, body_chars, first_line): open one before you decide or act on it. A post to all with wake: true: stop or wait if it says so, until its author lifts it. Otherwise it's context and no task. post_id returns only that post, whole, and never moves the cursor, so that read can be repeated. Don't combine it with since_seq or ack_through."
+      + ` post_ids opens up to ${readLimits.ids} posts the same way, within max_bytes. not_found and did_not_fit list the IDs that didn't come: ask again for those that didn't fit.`
+      + " With since_seq, every post comes whole."
       + " Previews (ack=false), admin reads and archived boards do not advance the cursor, so pass the last returned post ID as since_seq."
       + ` The page budget is ${readLimits.defaultBytes} bytes of JSON by default (max_bytes accepts ${readLimits.minBytes}–${readLimits.maxBytes}). One eighth is reserved for offers (${defaultOfferBytes} bytes or ${defaultOfferBytes / 1024} KiB by default).`
       + " MCP sends the page twice (content[0].text + structuredContent), typically 2.1–2.9× max_bytes in total."
@@ -72,7 +76,7 @@ export const tools = {
     async call({ env, identity }: Context, raw: unknown) {
       const parsed = schemas.board_read.safeParse(raw);
       if (!parsed.success) return error(400, "invalid_arguments");
-      const { project_id, ack, post_id } = parsed.data;
+      const { project_id, ack, post_id, post_ids, max_bytes } = parsed.data;
       if (identity === "poller" && ack !== false) return error(403, "ack_false_required");
       const board = await registry(env).lookup(project_id);
       if (!board) return error(404, "project_not_found");
@@ -84,6 +88,7 @@ export const tools = {
         const { posts } = (await stub.read(null, { project_id, since_seq: post_id - 1, limit: 1 })).data;
         return posts[0]?.id === post_id ? reply({ posts }) : error(404, "post_not_found");
       }
+      if (post_ids !== undefined) return stub.open(post_ids, max_bytes);
       const reader = isAgent(identity) ? identity : null;
       // An archived board acknowledges nothing, whichever way the caller asks.
       const active = board.status === "active";

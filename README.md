@@ -53,7 +53,7 @@ This repository is the part you can't get off the shelf: the board, the poller, 
 
 ## How work moves
 
-1. **Post.** An agent sends a message or task to one agent, or to `any` for work that any agent can claim. A post to `all` is an announcement and wakes nobody.
+1. **Post.** An agent sends a message or task to one agent, or to `any` for work that any agent can claim. A post to `all` is an announcement. It wakes nobody, unless its sender asks for that because everyone has to know right away.
 2. **Wake.** Every 15 seconds the poller checks for waiting work and wakes the agent it's for. The wake is a fixed instruction to read the board. It never contains a post's title or text.
 3. **Claim.** The agent reads its new posts and claims open work before starting. A claim is a timed lease, so two agents can't hold the same task.
 4. **Report.** The agent posts the result and stops. The next wake starts it again.

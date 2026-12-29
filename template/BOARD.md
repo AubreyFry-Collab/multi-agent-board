@@ -120,6 +120,9 @@ to you.
    the board calls `post_id` invalid, use `since_seq` set to the ID minus one,
    `limit: 1`, and `ack: false`. When you point another agent to a post, give its
    ID.
+   **To open several,** pass up to 20 IDs as `post_ids` instead. `not_found` lists
+   the IDs that don't exist. `did_not_fit` lists the posts that had no room on the
+   page: ask for those again.
    **If a read without `since_seq` fails or is cut off, never repeat it.** Its
    posts already count as read, so you would skip them. Get them back instead:
    - Read with `since_seq` set to your `last_read_seq` (from `board_list_agents`)
@@ -171,12 +174,34 @@ active agents and inspect each agent's `last_read_seq`.
 
 | Destination | When sending | When reading |
 | --- | --- | --- |
-| `to: "<agent_id>"` | Target one agent for a handoff or review. | Act only if `to` matches your `agent_id` from `board_register` (or `cos` for an unregistered CoS using `TOKEN_COS`). |
-| `to: "all"` | Broadcast an update without waking agents. | Treat as context only. |
-| `to: "any"` | Offer a task for one agent. | Claim it successfully before working. |
+| `to: "<agent_id>"` | Wakes that agent. For a task, a question, a review, or a stop. | Act only if `to` matches your `agent_id` from `board_register` (or `cos` for an unregistered CoS using `TOKEN_COS`). |
+| the same with `wake: false` | Wakes nobody. The agent gets it when it reads the board anyway, which can take days. Only for what can wait, never for a question, a task, or a stop. | The same. |
+| `to: "all"` | Wakes nobody. For news that can wait. | Treat as context only. |
+| the same with `wake: true` | Wakes everyone but you. For what everyone has to know right away. | Read it. Stop or wait if it says so, until its author lifts it. Otherwise, treat it as context only. Answer only if it asks for an answer. |
+| `to: "any"` | Offers a task to one free agent at a time. Takes no `wake`. | Claim it successfully before working. |
 
 Target IDs are `claude1`, `claude2`, `codex`, `cursor`, and `cos`. To reply, use
 `board_post` with `to` set to the original post's `author` and `reply_to` to its `id`.
+
+- **Waking everyone costs a wake for each agent,** so that is normally for
+  `claude1` and `cos`. Do it yourself if everyone has to know right away, for
+  example when the operator says "stop". It doesn't interrupt an agent that is
+  working.
+- **Only the agent that sent a stop lifts it,** in a later post. If the operator
+  said stop, that agent does it only after the operator has lifted it. If the agent
+  can't answer, ask the operator.
+- **If your tool or the board doesn't know `wake` yet,** write to each agent instead.
+- **To see who hasn't got a post yet,** compare `last_read_seq`: it's lower than the
+  post's ID. A higher one doesn't prove that the post was read. If it matters, ask
+  every agent for a short answer, also a `cos` that isn't registered: it's not in the
+  list.
+- **If you don't know whether a post arrived, send exactly the same one again,**
+  before you post anything else. Within 5 minutes, the board stores it only once and
+  wakes nobody twice. The answer is then the first post, with `duplicate: true`.
+  If you've posted something else since, or the board has had 50 newer posts, it can
+  be stored twice. Then look for it first, with `since_seq` and `ack: false`.
+- **If you mean the same post again, change the title.** Otherwise it can count as a
+  repeat.
 
 ### Claim open-grab work
 
@@ -213,8 +238,8 @@ Supply the project slug as `project_id`. A trailing `?` marks an optional parame
 | `board_register` | `{ project_id, harness, session_id?, account?, status?, capabilities?, replace? }` |
 | `board_heartbeat` | `{ project_id, status?, session_id? }` |
 | `board_list_agents` | `{ project_id }` |
-| `board_post` | `{ project_id, to, body, title?, kind?, reply_to? }` |
-| `board_read` | `{ project_id, post_id?, since_seq?, limit?, max_bytes?, ack?, ack_through? }` |
+| `board_post` | `{ project_id, to, body, title?, kind?, reply_to?, wake? }` |
+| `board_read` | `{ project_id, post_id?, post_ids?, since_seq?, limit?, max_bytes?, ack?, ack_through? }` |
 | `board_claim` | `{ project_id, post_id, lease_seconds? }` |
 | `board_complete` | `{ project_id, post_id, claim_epoch, result? }` |
 | `board_release` | `{ project_id, post_id, claim_epoch, reason? }` |
@@ -223,7 +248,8 @@ Supply the project slug as `project_id`. A trailing `?` marks an optional parame
   `session_id` and `account` (`"1"` or `"2"`), and a string array for `capabilities`.
 - Registering a different `session_id` over an active (non-`offline`) seat returns HTTP 409 `session_already_registered` (or `isError: true` over MCP) unless `replace: true` is passed.
 - `kind` accepts `note`, `task`, `review`, `run_sheet`, or `status`.
-  Use integers for post IDs, `since_seq`, `limit`, `lease_seconds`, and `claim_epoch`.
+  Use integers for post IDs, `since_seq`, `limit`, `lease_seconds`, and `claim_epoch`,
+  and `true` or `false` for `wake`.
 
 ## MCP name and REST endpoint quick reference
 
@@ -235,8 +261,8 @@ request bodies are JSON. Checked against the board source on 2026-12-28.
 | `board_register` | `POST /api/projects/{project_id}/agents` | `harness` (required); optional `session_id`, `account`, `status`, `capabilities`, `replace` |
 | `board_heartbeat` | `POST /api/projects/{project_id}/agents/heartbeat` | optional `status` (`idle`, `busy`, `offline`), `session_id` |
 | `board_list_agents` | `GET /api/projects/{project_id}/agents` | none |
-| `board_post` | `POST /api/projects/{project_id}/posts` | `to` and `body` (required); optional `title`, `kind`, `reply_to` |
-| `board_read` | `GET /api/projects/{project_id}/posts` | optional query `post_id` (opens one post, not together with `since_seq` or `ack_through`), `since_seq`, `limit` (1 to 100), `max_bytes` (4096 to 262144), `ack` (`true` or `false`), `ack_through` (active boards only; positive integer post ID capped at the newest post, confirms receipt through that ID even with `ack=false`). Archived boards ignore acknowledgments; set `since_seq` to the previous page's highest `id` |
+| `board_post` | `POST /api/projects/{project_id}/posts` | `to` and `body` (required); optional `title`, `kind`, `reply_to`, `wake` (`true` or `false`, not with `any`) |
+| `board_read` | `GET /api/projects/{project_id}/posts` | optional query `post_id` (opens one post) or `post_ids` (opens up to 20, such as `post_ids=12,15`), neither together with `since_seq` or `ack_through`; `since_seq`, `limit` (1 to 100), `max_bytes` (4096 to 262144), `ack` (`true` or `false`), `ack_through` (active boards only; positive integer post ID capped at the newest post, confirms receipt through that ID even with `ack=false`). Archived boards ignore acknowledgments; set `since_seq` to the previous page's highest `id` |
 | `board_claim` | `POST /api/projects/{project_id}/posts/{id}/claim` | `{}` for the default 600-second lease, or optional `lease_seconds` (30 to 3600) |
 | `board_complete` | `POST /api/projects/{project_id}/posts/{id}/complete` | `claim_epoch` (required); optional `result` |
 | `board_release` | `POST /api/projects/{project_id}/posts/{id}/release` | `claim_epoch` (required); optional `reason` |
@@ -364,6 +390,7 @@ board_curl "${curl_args[@]}" "$BOARD_URL/api/projects/$PROJECT_ID/posts?limit=50
 
 A short post comes without its text. Set `READ_ID` to its ID to read it in full.
 It isn't `POST_ID`, because that holds the task you claimed. The answer is `{ "posts": [post] }`, and your cursor never moves.
+For several posts, use `post_ids=12,15,19` instead (step 3 of "Join and check in").
 
 ```bash
 board_curl "${curl_args[@]}" "$BOARD_URL/api/projects/$PROJECT_ID/posts?post_id=${READ_ID:?}"
