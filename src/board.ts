@@ -25,8 +25,24 @@ type Post = {
   claim_epoch: number;
   rotation: number;
   lease_expires_at: number | null;
+  created_at: number;
   updated_at: number;
 };
+// A post to one agent wakes it, and a post to all wakes nobody. The column wake holds only
+// what differs from that: 0 for a quiet post to one agent, 1 for a post to all that wakes
+// everyone but its author. Every other post has NULL, also one stored by an older Worker.
+type Row = Post & { wake: 0 | 1 | null };
+
+// What the board shows of a stored post. A post that follows the rule looks as it always did.
+function shown({ wake, ...post }: Row) {
+  return wake === null ? post : { ...post, wake: wake === 1 };
+}
+
+// The same post sent again within this time is a repeat, such as after a lost answer. The
+// search for it ends after the board's newest posts, so an agent that posts in a loop can't
+// make each post cost more than the one before.
+const repeatMs = 5 * 60_000;
+const repeatPosts = 50;
 
 // A read is budgeted in bytes of serialized JSON, not characters: a text field of
 // 16,384 characters can take several times that many bytes.
@@ -129,6 +145,10 @@ export class ProjectBoard extends DurableObject<Env> {
     if (!columns.some(column => column.name === "rotation")) {
       this.sql.exec("ALTER TABLE posts ADD COLUMN rotation INTEGER NOT NULL DEFAULT 1");
     }
+    // The same for wake, which a Worker without it leaves empty. That Worker looks up
+    // waiting posts through by_recipient, so that index stays for the way back.
+    if (!columns.some(column => column.name === "wake")) this.sql.exec("ALTER TABLE posts ADD COLUMN wake INTEGER");
+    this.sql.exec('CREATE INDEX IF NOT EXISTS by_wake ON posts ("to", wake, id)');
   }
 
   purge() {
@@ -294,21 +314,77 @@ export class ProjectBoard extends DurableObject<Env> {
 
   post(author: AgentId, p: Args<"board_post">) {
     if (this.archived()) return error(409, "project_archived");
+    // A post to any wakes one free agent at a time until one claims it.
+    if (p.to === "any" && p.wake !== undefined) return error(400, "wake_not_allowed_for_any");
     if (p.reply_to && !this.get(p.reply_to)) return error(404, "reply_not_found");
     const now = Date.now();
-    const row = this.sql.exec<Post>(`
-      INSERT INTO posts (author, "to", body, title, kind, reply_to, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *
-    `, author, p.to, p.body, p.title ?? null, p.kind ?? "note", p.reply_to ?? null, now, now).one();
+    const usual = p.to !== "all";
+    const wake = p.wake === undefined || p.wake === usual ? null : Number(p.wake);
+    const fields = [author, p.to, p.body, p.title ?? null, p.kind ?? "note", p.reply_to ?? null, wake];
+    const first = this.repeated(fields, now - repeatMs);
+    const row = first ?? this.sql.exec<Row>(`
+      INSERT INTO posts (author, "to", body, title, kind, reply_to, wake, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *
+    `, ...fields, now, now).one();
+    if (!first && p.to === "any") this.schedule(row, now);
     // The author has the text. Its length shows that all of it arrived.
-    const { body, ...sent } = row;
-    const receipt = { ...sent, body_chars: body.length };
-    if (p.to === "any") this.schedule(row, now);
-    else if (p.to !== "all") {
-      const registered = this.sql.exec("SELECT 1 FROM agents WHERE agent_id = ?", p.to).toArray().length > 0;
-      return reply({ ...receipt, recipient_registered: registered }, 201);
+    const { body, ...sent } = shown(row);
+    return reply({
+      ...sent, body_chars: body.length,
+      ...(p.to !== "any" && p.to !== "all" && {
+        recipient_registered: this.sql.exec("SELECT 1 FROM agents WHERE agent_id = ?", p.to).toArray().length > 0,
+      }),
+      ...(first && { duplicate: true }),
+    }, first ? 200 : 201);
+  }
+
+  // The author's newest post that reaches the same agents, if these fields repeat it. An older
+  // one doesn't count: a second "stop" after a "go on" is meant, also if one of them went to a
+  // single agent and the other to all. SQLite compares, because it stores half an emoji as
+  // another character than the one in the request.
+  private repeated(fields: (string | number | null)[], since: number) {
+    const [author, to] = fields;
+    const reaches = (other: Post["to"]) => other === to
+      || (other !== "any" && to !== "any" && (other === "all" || to === "all"));
+    const rows = this.sql.exec<Row & { same: number }>(`
+      SELECT *, author = ?1 AND "to" = ?2 AND body = ?3 AND title IS ?4 AND kind = ?5
+        AND reply_to IS ?6 AND wake IS ?7 AS same
+      FROM posts ORDER BY id DESC LIMIT ${repeatPosts}
+    `, ...fields);
+    let first: Row | undefined;
+    for (const { same, ...row } of rows) {
+      if (row.created_at < since) break;
+      if (row.author !== author || !reaches(row.to)) continue;
+      if (same) first = row;
+      break;
     }
-    return reply(receipt, 201);
+    rows.close();
+    return first;
+  }
+
+  // Whole posts by ID, in ID order. It moves no cursor. The first post always comes, and
+  // each later one only if it fits, so asking again for the rest always makes progress.
+  open(post_ids: number[], max_bytes = readLimits.defaultBytes) {
+    const wanted = [...new Set(post_ids)].sort((a, b) => a - b);
+    // Every ID can end up in one of the two lists, so their room is kept free.
+    let room = max_bytes - envelopeBytes - jsonBytes(wanted);
+    const posts: object[] = [], not_found: number[] = [], did_not_fit: number[] = [];
+    for (const id of wanted) {
+      const row = this.get(id);
+      if (!row) {
+        not_found.push(id);
+        continue;
+      }
+      const post = shown(row);
+      const size = jsonBytes(post) + 1;
+      if (posts.length > 0 && size > room) {
+        did_not_fit.push(id);
+        continue;
+      }
+      posts.push(post);
+      room -= size;
+    }
+    return reply({ posts, not_found, did_not_fit });
   }
 
   // Assemble the whole response first, then record the receipt for exactly the last
@@ -342,9 +418,9 @@ export class ProjectBoard extends DurableObject<Env> {
       && row.to !== agent && row.to !== "any" && (row.to !== "all" || row.author === agent);
     const posts: { id: number }[] = [];
     let has_more = false;
-    const rows = this.sql.exec<Post>("SELECT * FROM posts WHERE id > ? ORDER BY id LIMIT ?", from, limit + 1);
+    const rows = this.sql.exec<Row>("SELECT * FROM posts WHERE id > ? ORDER BY id LIMIT ?", from, limit + 1);
     for (const row of rows) {
-      const post = isShort(row) ? shortPost(row) : row;
+      const post = isShort(row) ? shortPost(row) : shown(row);
       const size = jsonBytes(post) + 1;
       if (posts.length === limit || (posts.length > 0 && size > room)) {
         has_more = true;
@@ -384,7 +460,7 @@ export class ProjectBoard extends DurableObject<Env> {
   private offered(reader: AgentId) {
     const mine = this.currentOffers().filter(o => o.offeree === reader);
     const candidates = mine.slice(0, readLimits.offers).map(({ id, rotation }): Offer => {
-      const full = { ...this.get(id)!, rotation };
+      const full = { ...shown(this.get(id)!), rotation };
       const short = { ...full, body: null, result: null, release_reason: null, body_omitted: true };
       const fullBytes = jsonBytes(full) + 1;
       const shortBytes = jsonBytes(short) + 1;
@@ -395,7 +471,7 @@ export class ProjectBoard extends DurableObject<Env> {
   }
 
   private get(id: number) {
-    return this.sql.exec<Post>("SELECT * FROM posts WHERE id = ?", id).toArray()[0];
+    return this.sql.exec<Row>("SELECT * FROM posts WHERE id = ?", id).toArray()[0];
   }
 
   claim(agent: AgentId, { post_id, lease_seconds = 600 }: Args<"board_claim">) {
@@ -540,15 +616,23 @@ export class ProjectBoard extends DurableObject<Env> {
         updated_at: agent?.updated_at ?? null,
       };
     };
-    // A recipient has unread work exactly when its newest post is above its
-    // cursor. Compare here so SQLite makes just one by_recipient seek per seat.
-    const targeted = this.sql.exec<{ agent_id: AgentId; seq: number | null; last_read_seq: number }>(`
-      SELECT a.agent_id, (SELECT MAX(p.id) FROM posts p WHERE p."to" = a.agent_id) AS seq,
-        COALESCE(r.last_read_seq, 0) AS last_read_seq
-      FROM (SELECT agent_id FROM agents UNION SELECT 'cos') a
-      LEFT JOIN reads r ON r.agent_id = a.agent_id
-      ORDER BY a.agent_id
-    `).toArray().flatMap(({ agent_id, seq, last_read_seq }) => seq !== null && seq > last_read_seq
+    // An agent is woken by a post above its cursor: its newest one that isn't quiet, or
+    // somebody else's announcement to all. The first is one by_wake seek per seat, and the
+    // newest announcement is looked up once for all seats. Quiet posts lie elsewhere in that
+    // index, so they cost nothing here and can't hide a post that wakes.
+    const targeted = this.sql.exec<{ agent_id: AgentId; seq: number; last_read_seq: number }>(`
+      SELECT a.agent_id, a.last_read_seq, MAX(
+        COALESCE((SELECT MAX(p.id) FROM posts p
+          WHERE p."to" = a.agent_id AND p.wake IS NULL AND p.id > a.last_read_seq), 0),
+        CASE WHEN (SELECT MAX(id) FROM posts WHERE "to" = 'all' AND wake = 1) > a.last_read_seq THEN
+          COALESCE((SELECT MAX(p.id) FROM posts p
+            WHERE p."to" = 'all' AND p.wake = 1 AND p.id > a.last_read_seq AND p.author != a.agent_id), 0)
+        ELSE 0 END) AS seq
+      FROM (
+        SELECT s.agent_id, COALESCE(r.last_read_seq, 0) AS last_read_seq
+        FROM (SELECT agent_id FROM agents UNION SELECT 'cos') s LEFT JOIN reads r ON r.agent_id = s.agent_id
+      ) a ORDER BY a.agent_id
+    `).toArray().flatMap(({ agent_id, seq, last_read_seq }) => seq > 0
       ? [{ ...wake("targeted", agent_id, seq), last_read_seq }] : []);
 
     const open_grab_offers = [];

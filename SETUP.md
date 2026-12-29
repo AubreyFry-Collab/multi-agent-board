@@ -287,7 +287,7 @@ It prints one JSON object. `action` is `noop` (nothing for the parent) or `wake_
 | A targeted wake or a config/CLI error has a failure that needs attention | `wake_parent` with `kind: "triage_error"` and an `error` code |
 | An alert has a failure | `kind` stays the alert's own kind, and the error code (including `zone_mismatch`) is reported in `fetch_error` |
 
-Output lists each post's number, author, recipient, kind, title and `reply_to`, never its body. It leaves out CoS's own posts, except those to itself or to `any`. Open a whole post with `scripts/cos-board.mjs read <project_id> --post N`. The loaded `TOKEN_COS` is masked everywhere, and obvious tokens in titles are masked as a last check.
+Output lists each post's number, author, recipient, kind, title and `reply_to`, and `wake: true` for an announcement that wakes everyone, never its body. It leaves out CoS's own posts, except those to itself or to `any`. Open a whole post with `scripts/cos-board.mjs read <project_id> --post N`. The loaded `TOKEN_COS` is masked everywhere, and obvious tokens in titles are masked as a last check.
 
 Two limits apply separately:
 
@@ -640,7 +640,7 @@ If an agent's session was deleted or can't be used anymore, start a new session 
 2. **Get the seat's last launch.** Run the [launch command](#launch-the-agents) without other options. It starts nothing and prints a `--replace` option for each agent. Use only the one for this seat.
 3. **Launch only that seat.** Run the command again with that seat's option, for example `--replace claude2=LAST`. If the plan is right, add `--confirm` and the project ID.
 4. **Let the new session take over the seat.** The board still has the old registration, so it refuses the new one with `session_already_registered`, unless the old agent had reported `offline`. That's expected, and the command ends with exit code 3. It names both sessions and prints the new session's address and the text that lets it take over. Only the operator may send that text, in that same session. A bot must not, and a board post can't give that permission either.
-5. **Send it a brief.** The new session knows nothing from the old one's chat. The seat keeps its read position, so the session also doesn't get the posts that the old one had already read. Post one complete message to that seat, not to `all`, which wakes nobody. Say what the project is, what's finished, which branches and pull requests are open, which rules are easy to miss and what to do first. If the old session had claimed a post, it can be claimed again once the lease runs out, after an hour at most.
+5. **Send it a brief.** The new session knows nothing from the old one's chat. The seat keeps its read position, so the session also doesn't get the posts that the old one had already read. Post one complete message to that seat, not to `all`, which normally wakes nobody. Say what the project is, what's finished, which branches and pull requests are open, which rules are easy to miss and what to do first. If the old session had claimed a post, it can be claimed again once the lease runs out, after an hour at most.
 6. **Check the board's agent list.** The seat must show the new session's ID.
 
 **For Cursor,** the launcher replaces the saved agent ID in the zone's `cursor-agents.json`, so there's nothing to clear. Until the new agent has taken over the seat, the board and the file name different agents. If work for Cursor is waiting at that point, the poller starts no run and sends one alert.

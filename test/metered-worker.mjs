@@ -55,9 +55,10 @@ export class ProjectBoard extends metered(Board) {
     return sql.exec("SELECT COUNT(*) AS n FROM posts").one().n;
   }
 
-  // Move leases and offer windows into the past without releasing any claims.
+  // Move posts, leases and offer windows into the past without releasing any claims.
   elapse(ms) {
     const sql = this.ctx.storage.sql;
+    sql.exec("UPDATE posts SET created_at = created_at - ?", ms);
     sql.exec("UPDATE posts SET lease_expires_at = lease_expires_at - ? WHERE status = 'claimed'", ms);
     sql.exec("UPDATE offers SET starts_at = starts_at - ?, ends_at = ends_at - ?", ms, ms);
   }
@@ -101,7 +102,8 @@ export class ProjectBoard extends metered(Board) {
           this.heartbeat(seat, { status: status() });
         } else if (roll < 0.52) {
           const to = pick([...seats, ...seats, "all", "any", "any", "any"]);
-          const { data } = this.post(seat, { to, body: "step " + step });
+          const wake = to === "any" ? undefined : pick([undefined, undefined, true, false]);
+          const { data } = this.post(seat, { to, body: "step " + step, wake });
           if (to === "any") grabs.push({ post_id: data.id });
         } else if (roll < 0.66) {
           this.read(seat, { limit: 1 + Math.floor(random() * 100) });
@@ -132,7 +134,7 @@ export class ProjectBoard extends metered(Board) {
     }
   }
 
-  // Frozen feed queries from before the polling change, run against the same storage.
+  // Frozen offer query from before the polling change, run against the same storage.
   originalOffers() {
     const agents = new Map(this.agents().map(a => [a.agent_id, a]));
     const now = Date.now();
@@ -169,14 +171,17 @@ export class ProjectBoard extends metered(Board) {
         updated_at: agent?.updated_at ?? null,
       };
     };
-    const targeted = this.ctx.storage.sql.exec(`
-      SELECT p."to" AS agent_id, MAX(p.id) AS seq, COALESCE(r.last_read_seq, 0) AS last_read_seq
-      FROM posts p
-      LEFT JOIN reads r ON r.agent_id = p."to"
-      WHERE (p."to" = 'cos' OR p."to" IN (SELECT agent_id FROM agents))
-        AND p.id > COALESCE(r.last_read_seq, 0)
-      GROUP BY p."to" ORDER BY p."to"
-    `).toArray().map(row => ({ ...wake("targeted", row.agent_id, row.seq), last_read_seq: row.last_read_seq }));
+    // The rule for wakes in plain words, over every post: to one agent unless it's quiet,
+    // and to all only with the switch, for everyone but its author.
+    const { sql } = this.ctx.storage;
+    const cursors = Object.fromEntries(sql.exec("SELECT * FROM reads").toArray().map(r => [r.agent_id, r.last_read_seq]));
+    const posts = sql.exec('SELECT id, author, "to", wake FROM posts ORDER BY id').toArray();
+    const targeted = [...new Set([...agents.map(a => a.agent_id), "cos"])].sort().flatMap(agent_id => {
+      const last_read_seq = cursors[agent_id] ?? 0;
+      const newest = posts.findLast(({ id, author, to, wake }) => id > last_read_seq
+        && (to === agent_id ? wake !== 0 : to === "all" && wake === 1 && author !== agent_id));
+      return newest ? [{ ...wake("targeted", agent_id, newest.id), last_read_seq }] : [];
+    });
     const open_grab_offers = [];
     const escalations = [];
     for (const { id, offeree, rotation } of offers) {

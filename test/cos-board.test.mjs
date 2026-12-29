@@ -136,6 +136,9 @@ test("parseArgs and buildRequest support every CoS REST subcommand", () => {
     to: "claude1", body: "Body from file", title: "Update", kind: "status", reply_to: 11,
   });
 
+  assert.deepEqual([["--wake"], ["--no-wake"], []].map(flags =>
+    JSON.parse(buildRequest(parseArgs(["post", "sample", "--to", "all", "--body", "x", ...flags]), ctx).body).wake), [true, false, undefined]);
+
   // register
   const rReg = buildRequest(parseArgs(["register", "sample", "--status", "busy", "--replace"]), ctx);
   assert.equal(rReg.method, "POST");
@@ -198,7 +201,32 @@ test("read --post opens one whole post on every board version and never moves th
     [["--post", "42", "--since-seq", "3"], "unexpected_arguments"], [["--no-ack", "--post", "42"], "unexpected_arguments"],
   ]) {
     const refused = await open([post], args);
-    assert.deepEqual([refused.urls, refused.err], [[], [{ error }]]);
+    assert.deepEqual([refused.urls, refused.err.map(e => e.error)], [[], [error]]);
+  }
+});
+
+test("a refused command says how to call it, without repeating what was typed", async () => {
+  const secret = "tok_" + randomUUID();
+  for (const [args, error, usage] of [
+    [["read", "--project", secret], "invalid_project_id", /^read <project_id> \[--since-seq N\].*\nread <project_id> --post N$/],
+    [["--zone", "read", "post", "sample", "--text", secret], "unknown_flag", /^post <project_id> --to <target> .*\[--wake \| --no-wake\]$/],
+    [["heartbeat", "sample", "--status", secret], "invalid_status", /^heartbeat <project_id> --status <idle\|busy\|offline>$/],
+    [["agents"], "missing_project_id", /^agents <project_id>$/],
+    [["zone", secret], "unexpected_arguments", /^zone$/],
+    [[secret], "unknown_command", /^zone\nprojects\nagents <project_id>\nread .*\nheartbeat .*$/s],
+    // The right command after a wrong flag, and a text that is also a command.
+    [["--zone=" + secret, "post", "sample", "--to", "all"], "unknown_command", /^zone\nprojects\n.*\nheartbeat .*$/s],
+    [["send", "sample", "--message", "zone"], "unknown_command", /^zone\nprojects\n.*\nheartbeat .*$/s],
+    [["--zone"], "missing_value:--zone", /^zone\nprojects\n.*\nheartbeat .*$/s],
+  ]) {
+    const out = [], err = [];
+    assert.equal(await runCli(args, { env: {}, stdout: s => out.push(s), stderr: s => err.push(s) }), 1);
+    assert.deepEqual([out.length, err.length], [0, 1]);
+    assert.ok(!err[0].includes(secret));
+    const refused = JSON.parse(err[0]);
+    assert.equal(refused.error, error);
+    assert.equal(refused.usage[0], "cos-board.mjs [--zone <zone> | --env-file <path>] <command> ...");
+    assert.match(refused.usage.slice(1).join("\n"), usage);
   }
 });
 

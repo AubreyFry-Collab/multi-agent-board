@@ -127,14 +127,48 @@ test("the poll uses bounded index searches for both statuses, newest directed po
   }
   check("status = 'open'", 3, /SEARCH posts USING INDEX by_status \(to=\? AND status=\?\)/);
   check("status = 'claimed'", 3, /SEARCH posts USING INDEX by_status .*lease_expires_at<\?/);
-  check("MAX(p.id)", 3 * seats.length, /SEARCH p USING COVERING INDEX by_recipient/);
+  check("MAX(p.id)", 3 * seats.length + 1, /SEARCH p USING COVERING INDEX by_wake \(to=\? AND wake=\? AND id>\?\)/);
   check("FROM offers", 4, /SEARCH offers USING INDEX .*post_id/);
+});
+
+test("quiet posts and announcements that everyone has read cost a poll nothing, however many there are", async t => {
+  const { request, create, measure, poll } = await harness(fn => t.after(fn));
+  const p = await create("quiet", 1000);
+  const { read: idle } = await poll(["quiet"]);
+  let n = 0;
+  const post = (from, to, wake) => request(from, p + "/posts", { to, wake, body: "text " + n++ }, 201);
+  const readAll = async () => {
+    for (const seat of seats) while ((await request(seat, p + "/posts")).has_more);
+  };
+
+  for (let i = 0; i < 120; i++) await post("claude1", "codex", false);
+  assertIdle(await poll(["quiet"]));
+  assert.equal((await poll(["quiet"])).read, idle);
+  // The author's last post is looked for in a fixed number of posts, however many others have posted.
+  const send = await measure(["quiet"], () => post("cursor", "codex", false));
+  assert.ok(send.read <= 60, `a post read ${send.read} rows`);
+  assert.equal(send.written, 5);
+
+  await readAll();
+  const announced = [];
+  for (let i = 0; i < 20; i++) {
+    await post("claude1", "all", true);
+    const { data, read } = await poll(["quiet"]);
+    assert.deepEqual(data.targeted.map(w => w.agent_id), ["claude2", "codex", "cos", "cursor"]);
+    announced.push(read);
+  }
+  // Unread announcements of its own are all that an agent's wake has to look past.
+  assert.equal(announced.at(-1) - announced[0], 19);
+  await readAll();
+  assert.equal((await poll(["quiet"])).read, idle + 1);
+  t.diagnostic(`idle ${idle}, 120 quiet posts waiting ${idle}, first announcement ${announced[0]}, all read ${idle + 1}, a post ${send.read}`);
 });
 
 test("busy polling excludes a live claim and restores the offer in post order when its lease lapses", async t => {
   const { request, create, call, poll } = await harness(fn => t.after(fn));
   const p = await create("busy", 10000);
-  const post = (to, author = "codex") => request(author, p + "/posts", { to, body: "work" }, 201);
+  let n = 0;
+  const post = (to, author = "codex") => request(author, p + "/posts", { to, body: "work " + n++ }, 201);
   const open = [];
   for (let i = 0; i < 5; i++) open.push((await post("any")).id);
   for (const to of ["claude1", "cursor", "cos"]) await post(to);
@@ -160,7 +194,8 @@ test("busy polling excludes a live claim and restores the offer in post order wh
 test("each additional open grab with three slots costs four reads in a run and at most five across gaps", async t => {
   const { request, create, call, poll } = await harness(fn => t.after(fn));
   const p = await create("slope", 1000);
-  const post = () => request("codex", p + "/posts", { to: "any", body: "work" }, 201);
+  let n = 0;
+  const post = () => request("codex", p + "/posts", { to: "any", body: "work " + n++ }, 201);
   async function cost(count, escalated = 0) {
     const { data, read } = await poll(["slope"]);
     assert.equal(data.open_grab_offers.length, count - escalated);
@@ -211,7 +246,7 @@ test("injected overlapping slots prefer the earliest start, then the earliest en
   const { request, create, call, poll } = await harness(fn => t.after(fn));
   const p = await create("slots", 100);
   async function inject(slots) {
-    const { id } = await request("codex", p + "/posts", { to: "any", body: "overlap" }, 201);
+    const { id } = await request("codex", p + "/posts", { to: "any", body: "overlap " + slots }, 201);
     await call("slots", { id: "slots", post: id, slots });
     return id;
   }

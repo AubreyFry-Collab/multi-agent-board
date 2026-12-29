@@ -359,16 +359,17 @@ test("a preview read repeats the first page until since_seq advances", async t =
   assert.equal(next.has_more, false);
 });
 
-test("a pre-existing board without the rotation column migrates on upgrade and serves polls, reads and claims", async t => {
+test("a pre-existing board without the rotation and wake columns migrates on upgrade and serves polls, reads and claims", async t => {
   const { mkdtemp, rm, readdir } = await import("node:fs/promises");
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
   const { DatabaseSync } = await import("node:sqlite");
   const dir = await mkdtemp(join(tmpdir(), "board-upgrade-"));
-  t.after(() => rm(dir, { recursive: true, force: true }));
   const stops = [];
   const start = () => localWorker(fn => stops.push(fn), {}, "zone-a", { windowSeconds: 60, dir });
   const stop = async () => { for (const fn of stops.splice(0)) await fn(); };
+  // A failed check has to stop the Worker too, or the run never ends.
+  t.after(async () => { await stop(); await rm(dir, { recursive: true, force: true }); });
   const p = projects + "/upgrade";
 
   let request = await start();
@@ -379,7 +380,7 @@ test("a pre-existing board without the rotation column migrates on upgrade and s
   const directed = await request("codex", p + "/posts", { to: "claude1", body: "directed" }, 201);
   await stop();
 
-  // Rewrite storage to the schema used before rotation existed.
+  // Rewrite storage to the schema used before rotation and wake existed.
   const boardDir = join(dir, ".wrangler/state/v3/do/agent-board-zone-a-ProjectBoard");
   let rewritten = 0;
   for (const file of await readdir(boardDir)) {
@@ -387,7 +388,7 @@ test("a pre-existing board without the rotation column migrates on upgrade and s
     const db = new DatabaseSync(join(boardDir, file));
     const columns = db.prepare("PRAGMA table_info(posts)").all().map(c => c.name);
     if (columns.includes("rotation")) {
-      db.exec("ALTER TABLE posts DROP COLUMN rotation");
+      db.exec("ALTER TABLE posts DROP COLUMN rotation; DROP INDEX by_wake; ALTER TABLE posts DROP COLUMN wake");
       rewritten++;
     }
     db.close();
@@ -408,17 +409,32 @@ test("a pre-existing board without the rotation column migrates on upgrade and s
   await request("claude1", p + `/posts/${grab.id}/release`, { claim_epoch: claim.claim_epoch, reason: "test" });
   const again = await request("claude1", p + `/posts/${grab.id}/claim`, { lease_seconds: 60 });
   assert.equal(again.claim_epoch, claim.claim_epoch + 1);
+  await request("claude1", p + "/posts");
+  const quiet = await request("codex", p + "/posts", { to: "claude1", body: "quiet", wake: false }, 201);
+  const woken = async () => (await request("poller", poll)).targeted.map(w => [w.agent_id, w.max_post_seq]);
+  assert.deepEqual(await woken(), []);
   await stop();
+
+  // An older Worker that comes back for a while stores posts without the wake column. They follow the usual rule.
+  for (const file of await readdir(boardDir)) {
+    if (!file.endsWith(".sqlite") || file === "metadata.sqlite") continue;
+    const db = new DatabaseSync(join(boardDir, file));
+    if (db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'posts'").get()) {
+      for (const to of ["claude1", "all"]) db.prepare(`INSERT INTO posts (author, "to", body, title, kind, reply_to, created_at, updated_at)
+        VALUES ('codex', ?, 'from an older Worker', NULL, 'note', NULL, 1, 1)`).run(to);
+    }
+    db.close();
+  }
 
   // The migration is idempotent across restarts.
   request = await start();
-  assert.ok((await request("poller", poll)).targeted.some(w => w.project_id === "upgrade"));
+  assert.deepEqual(await woken(), [["claude1", quiet.id + 1]]);
   await stop();
   for (const file of await readdir(boardDir)) {
     if (!file.endsWith(".sqlite") || file === "metadata.sqlite") continue;
     const db = new DatabaseSync(join(boardDir, file));
     const columns = db.prepare("PRAGMA table_info(posts)").all().map(c => c.name);
-    assert.equal(columns.filter(c => c === "rotation").length, 1);
+    assert.equal(columns.filter(c => c === "rotation" || c === "wake").length, 2);
     db.close();
   }
 });

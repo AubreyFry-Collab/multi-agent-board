@@ -20,6 +20,7 @@ const ids = rows => rows.map(row => row.id);
 const range = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
 
 function harness(request) {
+  let sent = 0;
   // A response exactly as sent: status, size in bytes and parsed JSON.
   async function wire(role, path, body) {
     const response = await fetch(new URL(path, request.origin), {
@@ -40,8 +41,9 @@ function harness(request) {
       session_id: id === "codex" ? crypto.randomUUID() : "session_test", status: "idle",
     }),
     // The answer has the length of the stored text instead of the text. Give the whole row back.
+    // The board stores the same post only once within five minutes, so each has its own title.
     async post(p, to, body = "untrusted text", extra = {}) {
-      const { body_chars, ...row } = await request("codex", p + "/posts", { to, body, ...extra }, 201);
+      const { body_chars, ...row } = await request("codex", p + "/posts", { to, body, title: "post " + ++sent, ...extra }, 201);
       assert.equal(body_chars, body === big.surrogate ? 3 * body.length : body.length);
       return { ...row, body };
     },

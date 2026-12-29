@@ -128,7 +128,7 @@ describe("short reads and opening one post", () => {
     assert.deepEqual(await h.read("claude1", p, "?post_id=4", 404), { error: "post_not_found" });
     for (const query of ["post_id=0", "post_id=-1", "post_id=1.5", "post_id=x", "post_id=", "post_id=1&post_id=2",
       "post_id=1&since_seq=0", "post_id=1&ack_through=1"]) await h.read("claude1", p, "?" + query, 400);
-    for (const args of [{ post_id: 1, since_seq: 0 }, { post_id: 1, ack_through: 1 }, { post_id: "1" }]) {
+    for (const args of [{ post_id: 1, since_seq: 0 }, { post_id: 1, ack_through: 1 }, { post_id: "x" }]) {
       const { isError, structuredContent } = await h.mcpRead("claude1", { project_id, ...args });
       assert.deepEqual([isError, structuredContent], [true, { error: "invalid_arguments" }]);
     }
@@ -182,7 +182,7 @@ describe("short reads and opening one post", () => {
     await h.register(p, "claude1");
     await h.send("codex", p, "claude1", "seen");
     const { last_read_seq: known } = await h.read("claude1", p);
-    for (let i = 0; i < 101; i++) await h.send("codex", p, "cursor", "x");
+    for (let i = 0; i < 101; i++) await h.send("codex", p, "cursor", "x" + i);
     const lost = await h.read("claude1", p, "?max_bytes=262144");
     assert.deepEqual([lost.posts.length, lost.has_more], [100, true]);
     assert.equal(await h.cursor(p, "claude1") - 100, known);

@@ -31,6 +31,8 @@ Describe the main components, how data moves between them, and trust boundaries.
 ## Ideas and Problems
 
 What gets in the agents' way, and ideas for improvements or new features.
+When something goes wrong, add one line: what happened, why, and what we do
+differently now. If it could happen again, turn it into a rule or a test.
 
 | Idea or problem | Cost or benefit | Reported by | Status |
 | --- | --- | --- | --- |

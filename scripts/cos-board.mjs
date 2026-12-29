@@ -187,6 +187,7 @@ export function parseArgs(argv) {
       let title;
       let kind;
       let reply_to;
+      let wake;
       for (let i = 1; i < args.length; i++) {
         const flag = args[i];
         if (flag === "--to") {
@@ -207,6 +208,8 @@ export function parseArgs(argv) {
         } else if (flag === "--reply-to") {
           reply_to = parsePosInt(requireValue(args, i, flag), "invalid_reply_to");
           i++;
+        } else if (flag === "--wake" || flag === "--no-wake") {
+          wake = flag === "--wake";
         } else {
           throw new Error("unknown_flag");
         }
@@ -215,7 +218,7 @@ export function parseArgs(argv) {
       if (body !== undefined && bodyFile !== undefined) throw new Error("conflicting_body_flags");
       if (body === undefined && bodyFile === undefined) throw new Error("missing_body");
       if (kind !== undefined && !VALID_KIND.has(kind)) throw new Error("invalid_kind");
-      return { command, project_id, to, body, bodyFile, title, kind, reply_to, zone, envFile };
+      return { command, project_id, to, body, bodyFile, title, kind, reply_to, wake, zone, envFile };
     }
     case "register": {
       if (args.length < 1) throw new Error("missing_project_id");
@@ -293,6 +296,7 @@ export function buildRequest(parsed, { origin, token, readFile = readFileSync })
         ...(parsed.title !== undefined ? { title: parsed.title } : {}),
         ...(parsed.kind !== undefined ? { kind: parsed.kind } : {}),
         ...(parsed.reply_to !== undefined ? { reply_to: parsed.reply_to } : {}),
+        ...(parsed.wake !== undefined ? { wake: parsed.wake } : {}),
       };
       return {
         method: "POST",
@@ -349,18 +353,31 @@ export function formatSafeError(error) {
   });
 }
 
+const COMMANDS = {
+  zone: ["zone"],
+  projects: ["projects"],
+  agents: ["agents <project_id>"],
+  read: [
+    "read <project_id> [--since-seq N] [--limit N] [--max-bytes N] [--no-ack | --ack=false]",
+    "read <project_id> --post N",
+  ],
+  post: ["post <project_id> --to <target> (--body TEXT | --body-file PATH) [--title TEXT] [--kind KIND] [--reply-to N] [--wake | --no-wake]"],
+  register: ["register <project_id> [--status idle|busy|offline] [--replace]"],
+  heartbeat: ["heartbeat <project_id> --status <idle|busy|offline>"],
+};
+const GLOBAL_USAGE = "cos-board.mjs [--zone <zone> | --env-file <path>] <command> ...";
 const USAGE = [
-  "Usage: cos-board.mjs [--zone <zone> | --env-file <path>] <command> ...",
+  "Usage: " + GLOBAL_USAGE,
   "Commands:",
-  "  zone",
-  "  projects",
-  "  agents <project_id>",
-  "  read <project_id> [--since-seq N] [--limit N] [--max-bytes N] [--no-ack | --ack=false]",
-  "  read <project_id> --post N",
-  "  post <project_id> --to <target> (--body TEXT | --body-file PATH) [--title TEXT] [--kind KIND] [--reply-to N]",
-  "  register <project_id> [--status idle|busy|offline] [--replace]",
-  "  heartbeat <project_id> --status <idle|busy|offline>",
+  ...Object.values(COMMANDS).flat().map(line => "  " + line),
 ].join("\n");
+
+// How to call the command that was refused. Never repeats what was typed.
+function usageFor(argv, code) {
+  const command = code !== "unknown_command"
+    && argv.find((arg, i) => Object.hasOwn(COMMANDS, arg) && !["--zone", "--env-file"].includes(argv[i - 1]));
+  return [GLOBAL_USAGE, ...(command ? COMMANDS[command] : Object.values(COMMANDS).flat())];
+}
 
 export async function runCli(argv, {
   env = process.env,
@@ -371,8 +388,14 @@ export async function runCli(argv, {
   stdout = text => process.stdout.write(text + "\n"),
   stderr = text => process.stderr.write(text + "\n"),
 } = {}) {
+  let parsed;
   try {
-    const parsed = parseArgs(argv);
+    parsed = parseArgs(argv);
+  } catch (error) {
+    stderr(JSON.stringify({ ...JSON.parse(formatSafeError(error)), usage: usageFor(argv, error.message) }));
+    return 1;
+  }
+  try {
     if (parsed.command === "help") {
       stdout(USAGE);
       return 0;

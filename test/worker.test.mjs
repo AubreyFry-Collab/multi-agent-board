@@ -48,8 +48,10 @@ describe("local Worker and SQLite Durable Objects", () => {
     assert.equal((await request("poller", poll)).trust_zone, "zone-a");
   });
 
+  // The board stores the same post only once within five minutes, so each has its own title.
+  let sent = 0;
   const post = (p, to, body = "untrusted text") =>
-    request("codex", p + "/posts", { to, body }, 201);
+    request("codex", p + "/posts", { to, body, title: "post " + ++sent }, 201);
   const register = (p, id, status = "idle") => request(id, p + "/agents", {
     harness: id.startsWith("claude") ? "claude" : id,
     session_id: id === "codex" ? crypto.randomUUID() : "session_test", status,
