@@ -47,7 +47,7 @@ Show the owner the preflight results before asking for approval. Include all of 
 
 - The exact **trust zone**, **`project_id`**, current status and whether the helper would archive first.
 - Registered agents with status and last update time. Call out active or recently updated agents.
-- **Every session ID that the preflight lists, and what happens to it.** Sessions are archived, which can be undone, and never deleted.
+- **Every session ID that the preflight lists, where it came from and what happens to it.** Point out IDs registered by an agent without a matching launch record. A replacement and the original can both be on the list. Sessions are archived, which can be undone, and never deleted.
 - **What's left where the agents start,** and that it would be cleared after the deletion.
 - The post count, preserving any lower bound or unavailable result. Deletion permanently clears posts, registrations, read receipts, claims and the registry entry.
 - The exact host folder path, whether it exists, whether verification passed and whether it would be kept or removed. Check the path carefully because multiple clones can have the same Git origin. Removal includes uncommitted work, unpushed commits, local branches, stashes and ignored files. GitHub stays unchanged.
@@ -67,20 +67,15 @@ Ask the owner to reply with the actual values in one of these forms.
 
 ## 6. Archive the sessions
 
-The helper archives only the Cursor agent. For the others, use the list that it printed after the deletion. **Leave out every session marked "Stays",** because another project still uses it. Don't pass those on, and archive none of them. If the list says that this couldn't be checked, first look at the agents that are registered in the zone's other projects.
+Use the exact list from the approved preview together with the report printed after deletion. Keep that report. Once the board is gone, `--leftovers` can only find the IDs saved where the agents started.
 
-- **Claude:** an agent with a tool to archive sessions does it, for the sessions of its own Claude account. The runbook can say which one. Send it the project ID, the seats and the exact session IDs. Otherwise, the owner archives them.
-- **Codex:** a person archives the thread at the printed address. There's no documented way to archive a cloud thread from a command.
-- **Cursor:** only if the helper says that a person archives the agent, and only if no other project uses it.
+**Leave out every session marked "Stays".** If the report says another project's use couldn't be checked, leave that session alone until someone checks the zone's registrations and launch records. Never delete a session.
 
-**If you archive a session for this,** open its details first. Archive it only if all of this is true:
+- **Claude** — Send the project ID, seats and exact eligible IDs to the agents that can archive sessions for those Claude accounts, as the runbook directs. Each agent checks that the exact ID is on the approved list and eligible in the final report, and that it isn't its own session. Archive by ID even if someone renamed the session. Neither title nor repository is a condition. If the account can't be reached, the owner handles it.
+- **Codex and Cursor** — After the board confirms deletion, the helper tries every eligible ID from the approved preview, including replacements. For Codex it checks the archived screen and the same ID on exit. If the result is unconfirmed or the helper couldn't reach the seat host, give the owner the exact ID and printed address to check. Never retry automatically.
 
-- Its ID is in the list that you got, and isn't marked "Stays". Never look for sessions by their titles.
-- Its title is exactly the project ID and the seat, for example `my-project claude1`.
-- It isn't your own session, and it isn't registered in any project that you work in.
-
-Never delete a session. If something doesn't fit, or you can't open the session, leave it and say so. The owner decides. Sessions from before December 29, 2026 have other titles.
+An already archived session counts as done. Report a session that the service confirms no longer exists as "already gone". A Cursor 404 for an ID with no matching launch record can also mean another account. Tell the owner about both possibilities. A timeout or a failure to open a session is inconclusive. If in doubt, leave it and tell the owner.
 
 ## 7. Report
 
-Tell the owner the zone, the project ID and what happened to the board and the folder. Name each session with its exact ID or address: archived, kept, or still to archive and by whom. If something is still left where the agents started, say how it can be cleared.
+Tell the owner the zone, the project ID and what happened to the board and the folder. Name each session with its exact ID or address: archived, already gone, kept, or still to archive and by whom. If something is still left where the agents started, say how it can be cleared.

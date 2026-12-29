@@ -16,7 +16,9 @@ dist/
 
 # Local agent connector and harness config (never commit)
 .mcp.json
-.claude/
+**/.claude/*
+!/.claude/settings.json
+!/template/.claude/settings.json
 .codex/
 
 /private/

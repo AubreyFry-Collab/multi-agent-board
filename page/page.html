@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Projects</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<style nonce="NONCE">
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0d1416);--ink:light-dark(#14161a,#e9eeee);--soft:light-dark(#5b6269,#9fadb0);--rule:light-dark(#d9dcde,#28363a);--teal:light-dark(#0b5d63,#6cc5ca);--on:light-dark(#fff,#0d1416);--wash:light-dark(#eef4f4,#142125);--warn:light-dark(#a33a14,#f0966f);--plum:light-dark(#74305f,#dba0c9);--ochre:light-dark(#7a5200,#e0b45c);--slate:light-dark(#3d4f7c,#a5b8e8);--c:var(--teal)}
+/* Each owner has a color and a shape. */
+.c0{--c:var(--teal)}.c1{--c:var(--plum)}.c2{--c:var(--ochre)}.c3{--c:var(--slate)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Inter,system-ui,sans-serif;overflow-x:clip}
+.w{max-width:1240px;margin:auto;padding-inline:max(4vw,16px)}
+h1,h2,.home{font-family:"Libre Caslon Text",Georgia,serif;font-weight:400;line-height:1.1;margin:0}
+h1{font-size:clamp(32px,4.6vw,50px);text-wrap:balance}h2{font-size:22px}
+p{margin:0}.s{font-size:14px;color:var(--soft)}
+/* Titles come from agents. Whatever characters are in them, they can't rearrange the text around them. */
+.t{unicode-bidi:isolate;overflow-wrap:anywhere}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;text-align:start;cursor:pointer}
+a{color:var(--teal)}
+:focus-visible{outline:3px solid var(--teal);outline-offset:3px}
+.bar{border-bottom:1px solid var(--rule)}.bar .w{display:flex;flex-wrap:wrap;gap:4px 20px;align-items:center;min-height:52px}
+.home{font-size:19px;min-height:44px}.live{margin-inline-start:auto}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--teal);margin-inline-end:7px}.off .dot{background:var(--warn)}
+.problem{border-block:2px solid var(--warn);color:var(--warn);padding:14px 0;margin-top:22px;font-weight:600}
+.head{padding-block:clamp(26px,4vw,48px) 22px;display:grid;gap:10px}
+.top{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(0,1fr);gap:clamp(24px,4vw,56px);padding-bottom:36px}
+.you{background:var(--c);color:var(--on);padding:clamp(18px,2.6vw,30px);display:grid;gap:4px;align-self:start}
+.you h2{margin-bottom:6px}.you button{display:block;width:100%;border-top:1px solid color-mix(in srgb,var(--on) 35%,transparent);padding:16px 0;min-height:44px}
+.you b{display:block;font-weight:600;font-size:18px;line-height:1.35}.you button:hover b,.row:hover b,.card summary:hover b{text-decoration:underline}
+.you .s{color:inherit;opacity:.88}.q{display:block;margin:8px 0 6px;white-space:pre-line}
+.side{display:grid;gap:28px;align-content:start}.side h2{padding-bottom:8px;border-bottom:2px solid var(--ink)}
+.row{display:block;width:100%;padding:11px 0;border-bottom:1px solid var(--rule);min-height:44px}.row b{font-weight:500;display:block;line-height:1.4}
+.warn{color:var(--warn);font-weight:600}
+.all{padding-bottom:40px}.all section+section{margin-top:34px}
+.group{display:flex;flex-wrap:wrap;gap:4px 16px;align-items:baseline;padding-bottom:10px;border-bottom:2px solid var(--c)}.group h2{color:var(--c)}
+.o{font-weight:600;white-space:nowrap;color:var(--c)}.o::before{content:"";display:inline-block;width:9px;height:9px;margin-inline:3px 6px;background:currentColor}.o.c1::before,.o.c3::before{border-radius:50%}
+.pick{display:flex;flex-wrap:wrap;gap:8px;margin-top:6px}.pick button{min-height:44px;padding:8px 16px;box-shadow:inset 0 0 0 1.5px var(--rule);font-weight:500}.pick button[aria-pressed=true]{background:var(--ink);color:var(--bg);box-shadow:none}
+.p{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,.9fr) minmax(0,1.5fr) minmax(0,1.5fr);gap:6px 24px;align-items:center;width:100%;padding:15px 0;border-bottom:1px solid var(--rule)}
+.p:hover{background:var(--wash)}.p b{font-weight:600;font-size:17px}.line{display:block}
+.tag{display:inline-block;font-size:14px;font-weight:600;padding:3px 10px;border:1.5px solid currentColor;white-space:nowrap}
+.tag+.s{margin-inline-start:8px}.tag.you1{background:var(--c);color:var(--on);border-color:var(--c)}.tag.wait{color:var(--c)}.tag.stuck,.tag.old{color:var(--warn)}.tag.done{color:var(--soft);font-weight:500}.tag.ok{color:var(--teal)}
+.mix{display:flex;height:10px;gap:2px;margin-bottom:5px}.mix .a{background:var(--c)}.mix .b{background:color-mix(in srgb,var(--teal) 55%,var(--bg))}.mix .c{background:var(--rule)}.mix .d{background:var(--soft)}
+.agents{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));border-block:1px solid var(--rule);margin-bottom:26px}
+.agents div{padding:12px 12px 12px 0}.agents div+div{padding-inline-start:12px;border-inline-start:1px solid var(--rule)}.agents b{display:block;font-weight:600}
+.cols{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:22px;padding-bottom:40px;align-items:start}
+.col h2{font-size:19px;padding-bottom:8px;border-bottom:2px solid var(--ink);display:flex;justify-content:space-between}
+.col.y h2,.other h2{border-color:var(--c);color:var(--c)}
+.card{border-bottom:1px solid var(--rule)}.card summary{list-style:none;cursor:pointer;padding:13px 0;min-height:44px}.card summary::-webkit-details-marker{display:none}
+.card b{font-weight:600;line-height:1.35;display:block;margin-bottom:3px}.y .card{background:var(--wash);padding-inline:12px}
+.card ol{margin:0 0 14px;padding:0 0 0 14px;border-inline-start:2px solid var(--teal);list-style:none;font-size:14px;display:grid;gap:6px}
+.ask{margin:2px 0 12px;font-size:15px;white-space:pre-line}
+.back{color:var(--teal);font-weight:500;min-height:44px}
+.empty,.note{padding:14px 0;color:var(--soft)}.plan{padding:11px 0;border-bottom:1px solid var(--rule)}
+@media(max-width:860px){.top{grid-template-columns:minmax(0,1fr)}.cols{grid-template-columns:repeat(2,minmax(0,1fr))}.p{grid-template-columns:minmax(0,1fr) auto}.p>:nth-child(n+3){grid-column:1/-1}.agents{grid-template-columns:repeat(2,minmax(0,1fr))}.agents div,.agents div+div{padding-inline:10px;border:0}}
+@media(max-width:520px){.cols{grid-template-columns:minmax(0,1fr)}.live{margin:0;width:100%;padding-bottom:8px}}
+</style></head><body>
+<div class="bar"><div class="w"><button class="home" id="home">Projects</button><span class="s live" id="live" role="status"><span class="dot"></span><span id="when">Loading</span></span></div></div>
+<main class="w" id="main"><div class="head"><h1>Loading your projects</h1></div></main>
+<noscript><p class="w">This page needs JavaScript.</p></noscript>
+<script nonce="NONCE">{
+"use strict";
+const refreshMs = 30_000, lateMs = 90_000, hour = 3_600_000;
+const $ = id => document.getElementById(id);
+
+// Everything is built from elements and plain text. Agents write the titles, so nothing here turns text into HTML.
+function el(tag, options, ...children) {
+  const { flex, ...rest } = options ?? {};
+  const node = Object.assign(document.createElement(tag), rest);
+  if (flex) node.style.flex = flex;
+  node.append(...children.flat(Infinity).filter(child => child !== null && child !== undefined && child !== false && child !== ""));
+  return node;
+}
+const s = (...children) => el("span", { className: "s" }, ...children);
+const title = (item, id = item.id) => el("span", { className: "t" }, item.title ?? `Task #${id} without a title`);
+
+// ---- The words of the page ----
+let now = 0;
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+function age(at) {
+  const m = Math.max(0, Math.floor((now - at) / 60_000));
+  return m < 1 ? "just now" : m < 60 ? `${m} min` : m < 48 * 60 ? `${Math.floor(m / 60)} h` : `${Math.floor(m / 1440)} days`;
+}
+const ago = at => age(at) === "just now" ? "just now" : `${age(at)} ago`;
+const clock = at => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+const date = at => new Date(at).toLocaleDateString([], { month: "long", day: "numeric" });
+// "You" is whoever looks at the page. Everybody else has a name.
+const isYou = owner => data.owners.some(o => o.name === owner && o.you);
+const person = owner => isYou(owner) ? "you" : owner;
+const chat = (agent, owner) => `${isYou(owner) ? "Answer in" : `${owner} answers in`} ${agent === "claude1" || agent === "cos" ? agent + "’s chat" : "the chat of claude1 or cos"}`;
+const states = { stuck: ["stuck", "Stuck"], old: ["old", "Old data"], ok: ["ok", "On track"], done: ["done", "Nothing running"] };
+function noteOf(c, owner) {
+  const unsure = c.unknown ? `. The status of ${c.by} isn’t known` : "";
+  return {
+    sent: `Not read yet${unsure}`, queued: `Waits until ${c.by} is free`, unread: `Not picked up for ${age(c.since)}${unsure}`,
+    free: c.alarm ? `Nobody has taken it for ${age(c.since)}` : "Nobody has taken it yet", working: "",
+    waiting: `Waits for ${c.waits_for === "operator" ? person(owner) : c.waits_for}`, quiet: `Quiet for ${age(c.since)}${unsure}`, stuck: `Stuck: no news for ${age(c.since)}${unsure}`,
+    silent: `No news from ${c.by} for ${age(c.since)}`, answered: "Answered, not marked as finished",
+    changes: `Changes asked for by ${c.asked_by} ${ago(c.since)}`,
+  }[c.note];
+}
+const verdicts = { approved: "Approved", change_first: "Changes asked for" };
+function ending(c) {
+  if (c.how === "unconfirmed") return "Answered, not confirmed";
+  if (c.how === "question") return `Question closed by ${c.by}, not an approval`;
+  return (verdicts[c.verdict] ?? (c.by ? "Closed" : "Finished")) + (c.by ? ` by ${c.by}` : "");
+}
+
+// ---- Data ----
+let data = null, loadedAt = 0, trouble = "", looked = Number(read("looked")) || Date.now() - 24 * hour;
+function read(key) { try { return localStorage.getItem(key); } catch { return null; } }
+function leave() { try { localStorage.setItem("looked", String(Date.now())); } catch { /* A private window can forbid it. */ } }
+let loading = false;
+async function load() {
+  if (loading || document.visibilityState !== "visible") return;
+  loading = true;
+  try {
+    const response = await fetch("/data", { redirect: "manual", signal: AbortSignal.timeout(20_000) });
+    if (response.type === "opaqueredirect" || response.status === 401 || response.status === 403) trouble = "You aren’t signed in anymore. Reload the page.";
+    else if (!response.ok) trouble = "The page doesn’t get any data right now.";
+    else {
+      data = await response.json();
+      if (!data.owners.some(o => o.name === shown)) shown = "";
+      loadedAt = Date.now();
+      trouble = "";
+    }
+  } catch {
+    trouble = "The page doesn’t get any data right now.";
+  } finally {
+    loading = false;
+    draw();
+  }
+}
+
+// ---- The two views ----
+const key = p => `${p.zone}/${p.id}`;
+const color = owner => "c" + data.owners.find(o => o.name === owner).color % 4;
+const badge = owner => el("span", { className: `o t ${color(owner)}` }, owner);
+let shown = "";
+// Projects of several people can stand side by side, so each one says whose it is.
+const named = p => [el("span", { className: "t" }, p.name), data.owners.length > 1 && !shown && [" · ", badge(p.owner)]];
+const go = (p, options, ...children) => el("button", { ...options, onclick: () => { location.hash = key(p); scrollTo(0, 0); } }, ...children);
+const tag = p => p.state === "asked" ? el("span", { className: isYou(p.owner) ? "tag you1" : "tag wait" }, `Waiting for ${person(p.owner)}`)
+  : el("span", { className: "tag " + states[p.state][0] }, p.state === "stuck" && !p.doing.some(c => c.note === "stuck") ? "Needs a look" : states[p.state][1]);
+const late = () => trouble !== "" || Date.now() - loadedAt > lateMs;
+const recent = p => p.done.filter(c => c.at > looked && c.how !== "unconfirmed");
+
+function problems(projects, owners) {
+  const lines = [
+    late() && `${trouble || "The page isn’t up to date."}${loadedAt ? ` What you see is from ${clock(loadedAt)}.` : ""}`,
+    data && !data.owners.length && "No zone is set up for this page.",
+    ...owners.flatMap(o => o.silent.map(zone => `${zone} (${o.name}) doesn’t answer. Its projects are missing here.`)),
+    ...projects.filter(p => p.old).map(p => p.reported_at ? `${p.name} (${p.owner}) last reported ${ago(p.reported_at)}. It can look different by now.` : `${p.name} (${p.owner}) hasn’t reported yet.`),
+  ].filter(Boolean);
+  return lines.length ? el("div", { className: "problem", role: "alert" }, lines.map(line => el("p", null, line))) : null;
+}
+
+function overview() {
+  const owners = data.owners.filter(o => !shown || o.name === shown), all = data.projects.filter(p => !shown || p.owner === shown);
+  const each = (projects, pick) => projects.flatMap(p => pick(p).map(c => ({ p, c })));
+  // The big box is for whoever looks, or for the one owner who is picked.
+  const main = shown ? owners[0] : data.owners.find(o => o.you), forYou = !main || main.you, name = forYou ? "you" : main.name;
+  const asked = owner => {
+    const own = all.filter(p => p.owner === owner);
+    const list = each(own, p => p.questions).sort((a, b) => a.c.created_at - b.c.created_at);
+    return { list, count: own.reduce((n, p) => n + p.questions.length + p.more_questions, 0) };
+  };
+  const { list, count } = asked(main?.name), known = data.owners.length > 0 && (main?.complete ?? true) && !late();
+  const sure = data.owners.length > 0 && owners.every(o => o.complete) && !late();
+  const looks = each(all, p => p.doing.filter(c => c.alarm || c.note === "quiet")).sort((a, b) => Number(b.c.alarm ?? 0) - Number(a.c.alarm ?? 0) || a.c.since - b.c.since);
+  const alarms = looks.filter(x => x.c.alarm).length, running = all.reduce((n, p) => n + p.doing.length + p.more, 0) - alarms;
+  const ended = each(all, recent).sort((a, b) => b.c.at - a.c.at);
+  const more = (n, words = "on the board") => n > 0 && el("p", { className: "empty" }, `And ${n} more ${words}.`);
+  const picks = [["", data.owners.length === 2 ? "Both" : "Everybody"], ...data.owners.map(o => [o.name, `Only ${o.name}`])];
+  return [
+    problems(all, owners),
+    el("div", { className: "head" },
+      el("h1", { className: "t" }, count ? `${known ? "" : "At least "}${plural(count, "question", "questions")} for ${name}` : known ? `No questions for ${name} on the board` : "Some data is missing"),
+      el("p", { className: "s" }, [running ? `${plural(running, "task is", "tasks are")} running` : "Nothing is running", alarms ? `${alarms} ${alarms === 1 ? "needs" : "need"} a look` : sure ? "nothing is stuck" : "but not everything is known",
+        `${ended.length || "nothing"} finished since you last looked`].join(", ")),
+      data.owners.length > 1 && el("div", { className: "pick", role: "group", ariaLabel: "Whose projects" }, picks.map(([owner, label]) =>
+        el("button", { ariaPressed: String(shown === owner), className: "t", onclick: () => { shown = owner; draw(); } }, label)))),
+    el("div", { className: "top" },
+      el("section", { className: `you ${main ? color(main.name) : "c0"}` }, el("h2", { className: "t" }, count ? `Waiting for ${name}` : known ? "Nothing open" : "Not known right now"),
+        list.map(({ p, c }) => go(p, null, el("b", null, title(c)), s(el("span", { className: "t" }, p.name), ` · ${c.from} asked ${ago(c.created_at)}`),
+          el("span", { className: "q t" }, c.text), s(chat(c.from, p.owner)))),
+        count > list.length && el("p", { className: "s" }, `And ${count - list.length} more on the boards.`),
+        !count && el("p", { className: "s" }, main ? "New questions on the board show up here. Agents can also ask in their chat." : "None of these projects is yours.")),
+      el("div", { className: "side" },
+        !shown && data.owners.filter(o => !o.you).map(o => {
+          const theirs = asked(o.name);
+          return el("section", { className: `other ${color(o.name)}` }, el("h2", { className: "t" }, `Waiting for ${o.name}`),
+            theirs.list.map(({ p, c }) => go(p, { className: "row" }, el("b", null, title(c)), s(el("span", { className: "t" }, p.name), ` · ${c.from} asked ${ago(c.created_at)}`))),
+            more(theirs.count - theirs.list.length), !theirs.count && el("p", { className: "empty" }, o.complete && !late() ? "Nothing on the board right now." : "Nothing that this page knows of."));
+        }),
+        el("section", null, el("h2", null, "Stuck or gone quiet"),
+          looks.map(({ p, c }) => go(p, { className: "row" }, el("b", null, title(c)), s(named(p), " · ", el("span", { className: c.alarm ? "warn" : "" }, noteOf(c, p.owner))))),
+          !looks.length && el("p", { className: "empty" }, sure ? "Nothing is stuck." : "Nothing that this page knows of.")),
+        el("section", null, el("h2", null, "Finished since you last looked"),
+          ended.slice(0, 12).map(({ p, c }) => go(p, { className: "row" }, el("b", null, title(c)), s(named(p), ` · ${ending(c)} · ${ago(c.at)}`))),
+          more(ended.length - 12, "in the projects"), !ended.length && el("p", { className: "empty" }, "Nothing yet.")))),
+    el("div", { className: "all" }, owners.map(o => el("section", { className: color(o.name) },
+      el("div", { className: "group" }, el("h2", { className: "t" }, o.you ? "Your projects" : `${o.name}’s projects`), o.empty.length > 0 && s(`No active projects in ${o.empty.join(" and ")}`)),
+      all.filter(p => p.owner === o.name).map(p => {
+        const parts = [[p.questions.length + p.more_questions, "a", `for ${person(p.owner)}`], [p.doing.length + p.more, "b", "running"],
+          [p.plan ? p.plan.lines.length + p.plan.more : 0, "c", "next"], [p.done.length, "d", "done"]].filter(([n]) => n);
+        const busy = p.agents.filter(a => a.task);
+        return go(p, { className: "p" }, el("span", null, el("b", { className: "t" }, p.name), s(el("span", { className: "line" }, p.zone_name))), el("span", null, tag(p)),
+          el("span", null, el("span", { className: "mix", ariaHidden: "true" }, parts.map(([n, c]) => el("i", { className: c, flex: String(n) }))), s(parts.map(([n, , word]) => `${n} ${word}`).join(", ") || "Nothing on the board yet")),
+          s(busy.length ? busy.map(a => el("span", { className: "line t" }, `${a.id}: `, title(a.task))) : "Nobody is working on it right now"));
+      })))),
+  ];
+}
+
+const open = new Set();
+function project(p) {
+  // It stays open or closed after a refresh.
+  const fold = (name, start, head, ...children) => {
+    const id = `${key(p)}/${name}`;
+    const node = el("details", { className: "card", open: open.has(id) || (start && !open.has("-" + id)) }, el("summary", null, head), ...children);
+    node.addEventListener("toggle", () => { open.delete(node.open ? "-" + id : id); open.add(node.open ? id : "-" + id); });
+    return node;
+  };
+  const card = (c, note, warn, steps, text, from) => fold(c.id, text !== undefined, [el("b", null, title(c)), note && el("span", { className: warn ? "s warn" : "s" }, note)],
+    text !== undefined && [el("p", { className: "ask t" }, text), el("p", { className: "note s" }, chat(from, p.owner))],
+    el("ol", null, steps.filter(Boolean).map(step => el("li", null, step)),
+      c.pr && el("li", null, el("a", { href: c.pr.url, target: "_blank", rel: "noopener noreferrer" }, `PR #${c.pr.number} on GitHub`))));
+  const part = c => c.part_of && `Belongs to #${c.part_of}`;
+  const columns = [
+    [`Waiting for ${person(p.owner)}`, p.questions.length + p.more_questions, p.questions.map(c => card(c, `${c.from} asked ${ago(c.created_at)}`, false, [`#${c.id} on the board`, part(c)], c.text, c.from)),
+      p.more_questions ? `And ${p.more_questions} more on the board.` : p.questions.length ? "" : p.tracked ? "No open questions" : "Questions aren’t tracked here yet"],
+    ["In progress", p.doing.length + p.more, p.doing.map(c => card(c, [c.by ?? "anyone", c.note === "working" && ago(c.since), noteOf(c, p.owner)].filter(Boolean).join(" · "), c.alarm,
+      [`${c.from} gave it to ${c.to === "any" ? "anyone" : c.to}, ${ago(c.created_at)}`, c.kind !== "task" && `Kind: ${c.kind.replace("_", " ")}`, `#${c.id} on the board`, part(c)])),
+      p.more || p.more_answered ? `And ${p.more + p.more_answered} older ones on the board.` : p.doing.length ? "" : "Nothing here"],
+    ["Next", p.plan ? p.plan.lines.length + p.plan.more : 0, p.plan ? p.plan.lines.map(line => el("p", { className: "plan t" }, line)) : [],
+      p.plan ? `${p.plan.more ? `And ${p.plan.more} more. ` : ""}Plan by ${p.plan.from} from ${date(p.plan.at)}` : "No plan on the board yet"],
+    ["Recently done", p.done.length, p.done.map(c => card(c, `${ending(c)} · ${ago(c.at)}`, false, [`${c.from} asked for it ${ago(c.created_at)}`, `#${c.id} on the board${c.in ? `, closed in #${c.in}` : ""}`, part(c)])),
+      p.done.length ? "" : "Nothing in the last 7 days"],
+  ];
+  // Earlier versions of something that's reviewed usually end like this. An older Worker doesn't know them yet.
+  const rounds = p.rounds?.length > 0 && fold("rounds", false, s(`${plural(p.rounds.length, "review", "reviews")} without an approval`),
+    el("ol", null, p.rounds.map(c => el("li", null, title(c), el("span", { className: "s line" }, `${ending(c)} · ${ago(c.at)}`)))));
+  return [
+    problems([p], []),
+    el("div", { className: "head" }, el("button", { className: "back", onclick: home }, "← All projects"), el("h1", { className: "t" }, p.name), el("p", { className: color(p.owner) }, tag(p), s(data.owners.length > 1 && [badge(p.owner), " · "], p.zone_name))),
+    el("div", { className: "agents" }, p.agents.map(a => el("div", null, el("b", null, a.id),
+      s(a.task ? [el("span", { className: a.task.alarm ? "warn" : "" }, a.task.alarm ? "Needs a look: " : ""), title(a.task)] : { busy: "Busy", idle: "Free", offline: "Offline" }[a.status] ?? "Status not known")))),
+    el("div", { className: "cols" }, columns.map(([name, count, cards, end], i) => el("section", { className: i ? "col" : `col y ${color(p.owner)}` },
+      el("h2", { className: "t" }, name, el("span", null, String(count))), cards, end && el("p", { className: "empty" }, end), i === 3 && rounds))),
+  ];
+}
+
+function home() { location.hash = ""; scrollTo(0, 0); }
+// The project in the address. One that can't be read is as good as none.
+function wanted() { try { return decodeURIComponent(location.hash.slice(1)); } catch { return ""; } }
+let drawn = "";
+function draw() {
+  now = data ? data.now + (Date.now() - loadedAt) : Date.now();
+  $("live").classList.toggle("off", late());
+  $("when").textContent = !loadedAt ? trouble ? "No data" : "Loading" : late() ? `Not up to date, last at ${clock(loadedAt)}` : `Live, updated ${Date.now() - loadedAt < 5000 ? "just now" : Math.round((Date.now() - loadedAt) / 1000) + " seconds ago"}`;
+  // Only what has changed is worth a new picture. Otherwise it would take the text that somebody is marking.
+  const picture = [loadedAt && JSON.stringify({ ...data, now: 0 }), Math.floor(now / 60_000), late(), trouble, shown, location.hash].join();
+  if (picture === drawn || (drawn && data && !getSelection().isCollapsed)) return;
+  drawn = picture;
+  if (!data) {
+    if (trouble) $("main").replaceChildren(problems([], []), el("div", { className: "head" }, el("h1", null, "Some data is missing")));
+    return;
+  }
+  const chosen = data.projects.find(p => key(p) === wanted());
+  const index = [...document.querySelectorAll("main button, main summary, main a")].indexOf(document.activeElement);
+  let parts;
+  try {
+    parts = (chosen ? project(chosen) : overview()).filter(Boolean);
+  } catch {
+    // This tab is older or newer than the data. Old cards under the word "Live" would be worse than none.
+    drawn = "";
+    $("live").classList.toggle("off", true);
+    $("when").textContent = "Not up to date";
+    parts = [el("div", { className: "problem", role: "alert" }, el("p", null, "The page has changed. Reload it.")), el("div", { className: "head" }, el("h1", null, "Some data is missing"))];
+  }
+  $("main").replaceChildren(...parts);
+  // The keyboard stays where it was after a refresh.
+  if (index >= 0) document.querySelectorAll("main button, main summary, main a")[index]?.focus({ preventScroll: true });
+}
+$("home").onclick = home;
+addEventListener("hashchange", draw);
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState !== "visible") return leave();
+  // Somebody who comes back wants to know what happened in between.
+  if (Date.now() - (Number(read("looked")) || 0) > 5 * 60_000) looked = Number(read("looked")) || looked;
+  load();
+});
+addEventListener("pagehide", leave);
+setInterval(load, refreshMs);
+setInterval(draw, 10_000);
+load();
+}</script></body></html>

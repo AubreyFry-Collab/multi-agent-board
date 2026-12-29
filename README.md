@@ -102,6 +102,7 @@ The suite starts Wrangler in local mode on ephemeral ports with temporary creden
 ## More documentation
 
 - [docs/REFERENCE.md](docs/REFERENCE.md): offers, wakes, reading and acknowledging posts, leases, every REST and MCP operation, and rate limits
+- [The project page](SETUP.md#the-project-page): an optional page that shows what needs a decision, and from whom, in all projects
 - [docs/CASE-NOTES.md](docs/CASE-NOTES.md): bigger changes to this project, what they achieved and what went wrong
 - [Create a project](docs/skills/create-multi-agent-project/SKILL.md) and [delete a project](docs/skills/delete-multi-agent-project/SKILL.md): instructions your orchestrator can follow
 - [Threat model](THREAT-MODEL.md) covers deployment assumptions, safeguards, known limitations and vulnerability reporting.

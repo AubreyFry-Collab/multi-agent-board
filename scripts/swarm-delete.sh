@@ -213,9 +213,11 @@ function inspectCheckout(repo) {
 // Run swarm-clear.mjs where the agents start. Returns its answer, or null if there is no usable one. It can
 // come from another computer, so only what fits the formats below is ever shown.
 async function seatComputer(...options) {
+  // Each Codex terminal and Cursor request has its own deadline. Leave time for the locks and cleanup.
+  const seconds = options.reduce((n, option) => n + (option === "--archive-codex" ? 25 : option === "--archive-cursor" ? 10 : 0), 60);
   const command = ["--project-id", id, ...options, ...(agentsFile ? ["--cursor-agents-file", agentsFile] : [])];
   const [program, args, env] = seatHost
-    ? onSeatHost({ seatHost, zone, seconds: 60 }, "/usr/bin/env", "node", "/opt/agent-board/scripts/swarm-clear.mjs", ...command) ?? []
+    ? onSeatHost({ seatHost, zone, seconds }, "/usr/bin/env", "node", "/opt/agent-board/scripts/swarm-clear.mjs", ...command) ?? []
     : [process.execPath, [join(scripts, "swarm-clear.mjs"), ...command], { ...process.env, CURSOR_API_KEY: cursorKey }];
   if (!program) return null;
   // Output goes to a file, because a program that stays behind could keep a pipe open.
@@ -223,7 +225,7 @@ async function seatComputer(...options) {
   try {
     const out = openSync(join(dir, "out"), "w");
     const status = await new Promise(done => {
-      spawn(program, args, { env, stdio: ["ignore", out, "ignore"], timeout: 80_000, killSignal: "SIGKILL" })
+      spawn(program, args, { env, stdio: ["ignore", out, "ignore"], timeout: (seconds + 20) * 1000, killSignal: "SIGKILL" })
         .once("error", () => done(null)).once("exit", done);
     });
     closeSync(out);
@@ -239,16 +241,21 @@ const SEATS = {
   claude1: id => validSession("claude", id), claude2: id => validSession("claude", id),
   codex: id => validSession("codex", id), cursor: validCursorAgentId,
 };
-const validStart = entry => Array.isArray(entry) && Object.hasOwn(SEATS, entry[0]) && SEATS[entry[0]](entry[1]);
+const validStart = entry => Array.isArray(entry) && entry.length === 2 && typeof entry[0] === "string"
+  && Object.hasOwn(SEATS, entry[0]) && SEATS[entry[0]](entry[1]);
+const registrations = agents => agents.map(agent => [agent?.agent_id, agent?.session_id]).filter(validStart);
+const boardArgs = registered => registered.flatMap(([seat, session]) => ["--registered", `${seat}=${session}`]);
 
-// What the project left where its agents start, or null if that can't be read.
-async function lookForLeftovers() {
-  const left = await seatComputer();
-  if (left === null || !["records", "saved", "shared", "running"].every(key => typeof left[key] === "boolean")
+// Use the same validated registration snapshot on both calls, even after deletion.
+async function lookForLeftovers(agents = []) {
+  const registered = registrations(agents);
+  const left = await seatComputer(...boardArgs(registered));
+  if (!left || !["records", "saved", "running"].every(key => typeof left[key] === "boolean")
     || !Array.isArray(left.sessions) || !left.sessions.every(validStart) || !/^[0-9a-f]{64}$/.test(left.state)
-    || (left.cursor !== null && !validCursorAgentId(left.cursor))) return null;
+    || !left.checks || typeof left.checks !== "object" || Array.isArray(left.checks)
+    || ![...registered, ...left.sessions].every(([, id]) => ["free", "saved", "launch", "unknown"].includes(left.checks[id]))) return null;
   if (left.running) fail("A launch for this project is still running. Try again in a few minutes");
-  return left;
+  return { ...left, registered };
 }
 
 const CURSOR_PAGE = "https://cursor.com/agents, if no other project uses it";
@@ -259,8 +266,9 @@ async function sessionsElsewhere(projects, gone = false) {
   const elsewhere = new Map();
   for (const project_id of projects.map(p => p.project_id).sort()) {
     if (project_id === id && !gone) continue;
-    const others = (await api("/api/projects/" + project_id + "/agents", "GET", gone))?.agents;
-    if (!Array.isArray(others)) {
+    const { agents: others, has_more } = await api("/api/projects/" + project_id + "/agents", "GET", gone) ?? {};
+    if (has_more || !Array.isArray(others) || others.some(agent => !agent || typeof agent.agent_id !== "string"
+      || (agent.session_id !== null && typeof agent.session_id !== "string"))) {
       if (gone) return null;
       fail("Invalid agent list");
     }
@@ -272,24 +280,34 @@ async function sessionsElsewhere(projects, gone = false) {
 // Every session that is registered with the project or was started for it, and what happens to it.
 // A session that also works in another project always stays, and without "elsewhere" nobody knows that.
 function planSessions(elsewhere, agents, left) {
-  const started = [...(left?.sessions ?? []), ...(left?.cursor ? [["cursor", left.cursor]] : [])];
   const registered = agents.filter(agent => Object.hasOwn(SEATS, agent?.agent_id));
-  const usable = registered.map(agent => [agent.agent_id, agent.session_id]).filter(validStart);
-  const all = new Map([...usable, ...started].map(entry => [entry.join(" ").toLowerCase(), entry]));
-  const plan = [...all].map(([key, [seat, session]]) => {
-    const saved = seat === "cursor" && session.toLowerCase() === left?.cursor?.toLowerCase();
+  const all = new Map();
+  function add([seat, session], source) {
+    // Claude IDs are opaque. UUID spelling can differ in case between the board and the launcher.
+    const key = seat.startsWith("claude") ? session : session.toLowerCase();
+    if (!all.has(key)) all.set(key, { seat, session });
+    all.get(key)[source] = true;
+  }
+  for (const entry of registrations(registered)) add(entry, "current");
+  for (const entry of left?.sessions ?? []) add(entry, "started");
+  const plan = [...all.values()].map(({ seat, session, current, started }) => {
+    const use = left?.checks[session];
     const other = elsewhere?.has(session.toLowerCase()) ? "it also works in the project " + elsewhere.get(session.toLowerCase())
-      : saved && left.shared ? "it's also the saved Cursor agent of another project" : null;
-    const archives = elsewhere !== null && !other && saved;
-    const from = started.some(entry => entry.join(" ").toLowerCase() === key) ? "" : left ? " (not started by the launch command)" : "";
+      : use === "launch" ? "it's also in another project's launch records"
+      : use === "saved" ? "it's also the saved Cursor agent of another project" : null;
+    const unknown = !elsewhere || use === "unknown";
+    const archives = !unknown && !other && left !== null && (seat === "codex" || seat === "cursor");
+    const from = [current && "on the board now", started && "started for this project",
+      current && !started && left && "no matching launch record"].filter(Boolean).join(", ");
     const page = { codex: "https://chatgpt.com/local/" + session, cursor: CURSOR_PAGE }[seat];
     const next = other ? `Stays, because ${other}.`
-      : !elsewhere ? "Not archived: can't check now whether another project uses it too. Check that before anybody archives it."
+      : unknown ? "Not archived: can't check now whether another project uses it too. Check that before anybody archives it."
+      : archives && seat === "codex" ? `This command tries to archive it and checks the result. If unconfirmed, a person checks ${page}`
       : archives ? "This command archives it."
       : page ? `A person archives it at ${page}`
-      : `An agent or a person with the same Claude account archives it, if its title is "${id} ${seat}". Otherwise, ask first.`;
-    const label = `  ${seat}: ${session}${from}`;
-    return { archives, stays: Boolean(other), session, label, text: `${label}\n    ${next}` };
+      : "An agent or a person with the same Claude account archives it. An agent never archives its own session.";
+    const label = `  ${seat}: ${session} (${from})`;
+    return { seat, started, archives, stays: Boolean(other), session, label, text: `${label}\n    ${next}` };
   });
   const lost = registered.filter(agent => !SEATS[agent.agent_id](agent.session_id))
     .map(({ agent_id }) => ({ text: `  ${agent_id}: registered without a usable session ID\n    A person looks for it in the agent's account.` }));
@@ -298,12 +316,15 @@ function planSessions(elsewhere, agents, left) {
 
 function showSessions(plan) {
   if (leftovers === "only") {
-    console.log("The board no longer has the original registrations. Check the list printed at deletion for Claude and Codex sessions that may still need archiving.");
+    console.log("The board no longer has the original registrations. Check the list printed at deletion for Claude, Codex and Cursor sessions that may still need archiving.");
     if (!plan.length) return;
   }
   console.log("Sessions      " + (plan.length ? "(only archive them, never delete them)" : "(none)"));
   // Keep the IDs visible before cleanup starts. The archive result follows the seat host's reply.
-  for (const entry of plan) console.log(confirm && entry.archives ? entry.label : entry.text);
+  for (const entry of plan) {
+    const line = confirm && entry.archives ? entry.label : entry.text;
+    console.log(confirm ? line.replace("on the board now", "on the board at deletion") : line);
+  }
 }
 
 // The plan again, right before anything is archived, because a session can start to work elsewhere at any time.
@@ -316,7 +337,7 @@ async function planAgain(plan, projects, agents, left) {
 // The projects right now, or null if that can't be read.
 async function projectsNow() {
   const { projects, has_more } = await api("/api/projects", "GET", true) ?? {};
-  return Array.isArray(projects) && !has_more && projects.every(p => typeof p?.project_id === "string") ? projects : null;
+  return Array.isArray(projects) && !has_more && projects.every(p => typeof p?.project_id === "string" && /^[a-z0-9][a-z0-9_-]{0,99}$/.test(p.project_id)) ? projects : null;
 }
 
 const names = left => [left.records && "its launch records", left.saved && "its saved Cursor agent"].filter(Boolean).join(" and ");
@@ -335,6 +356,17 @@ function checkCode(code) {
   if (shown !== code) fail("The --shown code does not match the current plan. Nothing was changed. Run the dry run again and review it before confirming.");
 }
 
+// The seat host's response is untrusted. Never print arbitrary command output.
+function codexReason(result) {
+  if (result === "version") return "The Codex CLI version could not be read. ";
+  const match = typeof result === "string" && /^(old|screen|timeout) (\d+\.\d+\.\d+)$/.exec(result);
+  if (!match) return "";
+  const [, reason, version] = match;
+  if (reason === "old") return `Codex ${version} is older than 0.180.0. `;
+  if (reason === "timeout") return `Codex ${version} did not respond in time. `;
+  return `Codex ${version} shows a screen the script doesn't recognize. `;
+}
+
 // Returns whether nothing is left. The board has confirmed before that the project is gone.
 async function clearLeftovers(plan, left, projects) {
   // Somebody can use the ID again at any time, so "projects" is what the board said right before. If a new
@@ -344,28 +376,38 @@ async function clearLeftovers(plan, left, projects) {
     return false;
   }
   if (projects.some(p => p.project_id === id)) {
-    if (plan.some(entry => entry.archives)) console.log("Cursor was not archived because the project ID is in use again.");
+    for (const entry of plan.filter(entry => entry.archives)) {
+      console.log(`${entry.seat} ${entry.session} was not archived because the project ID is in use again.`);
+    }
     console.log(`Not cleared: a new project uses the ID ${id} now. "When a project is deleted" in SETUP.md says how to clear what the old one left on ${place}.`);
     return false;
   }
-  const cursor = plan.find(entry => entry.archives)?.session;
-  const answer = await seatComputer("--confirm", id, "--state", left.state, ...(cursor ? ["--archive-cursor", cursor] : []));
+  const targets = plan.filter(entry => entry.archives);
+  const answer = await seatComputer("--confirm", id, "--state", left.state, ...boardArgs(left.registered),
+    ...targets.flatMap(({ seat, session }) => [`--archive-${seat}`, session]));
   const cleared = answer?.cleared === true;
-  if (cleared) console.log(`Cleared on ${place}: ${names(left)}.`);
-  else console.log(`Not confirmed: something of the project can still be on ${place}. To clear it: ${later}`);
-  if (cursor) {
-    console.log({
-      __proto__: null, yes: `Archived the Cursor agent ${cursor}`, gone: `The Cursor agent ${cursor} is already gone`,
-      shared: `The Cursor agent ${cursor} stays, because it's also the saved Cursor agent of another project`,
-      no: `Could not archive the Cursor agent ${cursor}. The archive request failed. A person archives it at ${CURSOR_PAGE}`,
-    }[answer?.archived] ?? `Archive status unknown for the Cursor agent ${cursor}. No confirmation came from ${place}. A person checks whether it still needs archiving at ${CURSOR_PAGE}`);
+  if (cleared && names(left)) console.log(`Cleared on ${place}: ${names(left)}.`);
+  if (!cleared) console.log(`Not confirmed: something of the project can still be on ${place}. To clear it: ${later}`);
+  for (const { seat, session, started } of targets) {
+    const result = answer?.results?.[session];
+    const name = (seat === "cursor" ? "Cursor agent " : "Codex thread ") + session;
+    if (result === "yes") console.log(`Archived the ${name}`);
+    else if (seat === "cursor" && result === "not-found" && !started) {
+      console.log(`The ${name} is already gone, or in another account. Check with the owner.`);
+    } else if (result === "gone" || (seat === "cursor" && result === "not-found")) console.log(`The ${name} is already gone`);
+    else if (result === "saved") console.log(`The ${name} stays, because it's also the saved Cursor agent of another project`);
+    else if (result === "launch") console.log(`The ${name} stays, because it's also in another project's launch records.`);
+    else if (seat === "codex") console.log(`Codex archive not confirmed. ${codexReason(result)}A person has to check https://chatgpt.com/local/${session} and rule out other projects before archiving.`);
+    else if (result === "unknown") console.log(`The ${name} was not archived. Check for other projects before archiving at ${CURSOR_PAGE}`);
+    else if (result === "no") console.log(`Could not archive the ${name}. The archive request failed. A person archives it at ${CURSOR_PAGE}`);
+    else console.log(`Archive status unknown for the ${name}. No confirmation came from ${place}. A person checks whether it still needs archiving at ${CURSOR_PAGE}`);
   }
   return cleared;
 }
 
 async function listAgents(path) {
-  const { agents } = await api(path + "/agents") ?? {};
-  if (!Array.isArray(agents)) fail("Invalid agent list");
+  const { agents, has_more } = await api(path + "/agents") ?? {};
+  if (has_more || !Array.isArray(agents)) fail("Invalid agent list");
   if (agents.some(agent => agent?.status === "busy")) {
     console.error("Warning: At least one agent is busy. Its session may still be active after deletion.");
   }
@@ -422,7 +464,7 @@ if (!confirm) {
     console.log("  " + agent_id + "  " + status + "  " + (updated || "unknown"));
   }
   console.log("Posts         " + await postCount(path));
-  const left = leftovers === "clear" ? await lookForLeftovers() : null;
+  const left = leftovers === "clear" ? await lookForLeftovers(agents) : null;
   const plan = planSessions(await sessionsElsewhere(projects), agents, left);
   showSessions(plan);
   if (left && !agentsFile) console.log(noFile);
@@ -442,8 +484,8 @@ if (!confirm) {
   else process.exitCode = 1;
 } else {
   // Before anything is changed, because it refuses while a launch is running.
-  const left = leftovers === "clear" ? await lookForLeftovers() : null;
   const agents = await listAgents(path);
+  const left = leftovers === "clear" ? await lookForLeftovers(agents) : null;
   const plan = planSessions(await sessionsElsewhere(projects), agents, left);
   checkCode(codeFor(plan, left, project, removeDir && checkout.folder));
   if (active) {
@@ -461,7 +503,7 @@ if (!confirm) {
     // Never clear what nobody has seen: the launch records can name sessions that aren't on the board.
     console.log(`Not cleared: what the project left on ${place}. To clear it: ${later}`);
     if (leftovers === "clear") process.exitCode = 3;
-  } else if (names(left) && !await clearLeftovers(final, left, now)) process.exitCode = 3;
+  } else if ((names(left) || final.some(entry => entry.archives)) && !await clearLeftovers(final, left, now)) process.exitCode = 3;
   if (removeDir) {
     try { checkout.remove(); }
     catch { fail("Project deleted but local checkout removal failed"); }

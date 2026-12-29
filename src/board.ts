@@ -1,7 +1,9 @@
 import { DurableObject } from "cloudflare:workers";
 import { isAgent, type AgentId } from "./auth";
-import { error, readLimits, reply, type Args, type Env } from "./contract";
+import { error, overviewLimits, readLimits, reply, type Args, type Env, type Overview } from "./contract";
+import type { Reported } from "./registry";
 import { validSession } from "./sessions.mjs";
+import { place, verdictOf, type Card } from "./tasks";
 
 type Agent = {
   agent_id: AgentId;
@@ -10,6 +12,9 @@ type Agent = {
   account: string | null;
   status: string;
   updated_at: number;
+  // When the status last changed, and when the agent last posted or read something new.
+  status_since: number | null;
+  acted_at: number | null;
 };
 type Post = {
   id: number;
@@ -19,7 +24,7 @@ type Post = {
   title: string | null;
   kind: string;
   reply_to: number | null;
-  status: "open" | "claimed" | "done";
+  status: "open" | "claimed" | "answered" | "done";
   claimed_by: AgentId | null;
   completed_by: AgentId | null;
   claim_epoch: number;
@@ -31,10 +36,12 @@ type Post = {
 // A post to one agent wakes it, and a post to all wakes nobody. The column wake holds only
 // what differs from that: 0 for a quiet post to one agent, 1 for a post to all that wakes
 // everyone but its author. Every other post has NULL, also one stored by an older Worker.
-type Row = Post & { wake: 0 | 1 | null };
+// The other three are about tasks, see tasks.ts: which task the post belongs to, what it said with done,
+// and which post closed this task.
+type Row = Post & { wake: 0 | 1 | null; task: number | null; done: 0 | 1 | null; closed_in: number | null };
 
 // What the board shows of a stored post. A post that follows the rule looks as it always did.
-function shown({ wake, ...post }: Row) {
+function shown({ wake, task, done, closed_in, ...post }: Row) {
   return wake === null ? post : { ...post, wake: wake === 1 };
 }
 
@@ -43,6 +50,16 @@ function shown({ wake, ...post }: Row) {
 // make each post cost more than the one before.
 const repeatMs = 5 * 60_000;
 const repeatPosts = 50;
+
+// The board reports to its zone at least this often, even if it knows of no change. That also covers what
+// an older Worker changed in the meantime, because that one doesn't count its changes.
+const reportMs = 60 * 60_000;
+
+// By whole characters, so the cut never leaves half an emoji. The mark counts, too.
+function cut(text: string, max: number) {
+  const characters = [...text];
+  return characters.length <= max ? text : characters.slice(0, max - 1).join("") + "…";
+}
 
 // A read is budgeted in bytes of serialized JSON, not characters: a text field of
 // 16,384 characters can take several times that many bytes.
@@ -84,6 +101,11 @@ function fitOffers(candidates: Offer[], budget: number) {
     return full;
   });
   return { offers, bytes: budget - room };
+}
+
+// The two times are for the overview. What the board says about an agent stays as it was.
+function publicAgent<T extends Agent>({ status_since, acted_at, ...agent }: T) {
+  return agent;
 }
 
 function activation(agent_id: AgentId) {
@@ -149,6 +171,137 @@ export class ProjectBoard extends DurableObject<Env> {
     // waiting posts through by_recipient, so that index stays for the way back.
     if (!columns.some(column => column.name === "wake")) this.sql.exec("ALTER TABLE posts ADD COLUMN wake INTEGER");
     this.sql.exec('CREATE INDEX IF NOT EXISTS by_wake ON posts ("to", wake, id)');
+    // Old posts keep NULL, so they never become tasks. An older Worker leaves all of these empty.
+    if (!columns.some(column => column.name === "task")) {
+      this.sql.exec(`
+        ALTER TABLE posts ADD COLUMN task INTEGER;
+        ALTER TABLE posts ADD COLUMN done INTEGER;
+        ALTER TABLE posts ADD COLUMN closed_in INTEGER;
+        ALTER TABLE agents ADD COLUMN status_since INTEGER;
+        ALTER TABLE agents ADD COLUMN acted_at INTEGER;
+      `);
+    }
+    // Only tasks are in it, so it stays small however many posts there are.
+    this.sql.exec("CREATE INDEX IF NOT EXISTS by_task ON posts (status, updated_at) WHERE task = 0");
+  }
+
+  // Counts the changes that the overview can show, in the same step that saves the change. The number lives
+  // in the database, because Cloudflare removes a quiet board from memory after ten seconds.
+  private changed(actor?: AgentId) {
+    this.sql.exec("INSERT INTO settings VALUES ('revision', '1') ON CONFLICT (key) DO UPDATE SET value = value + 1");
+    if (actor) this.sql.exec("UPDATE agents SET acted_at = ? WHERE agent_id = ?", Date.now(), actor);
+    this.ctx.waitUntil(this.report());
+  }
+
+  private setting(key: string) {
+    return Number(this.sql.exec<{ value: string }>("SELECT value FROM settings WHERE key = ?", key).toArray()[0]?.value ?? 0);
+  }
+
+  // One report at a time, and another one if something changed on the way. A report that fails changes no
+  // answer: the next poll sees that the registry is behind and starts it again.
+  private reporting = false;
+  private async report() {
+    if (this.reporting) return;
+    this.reporting = true;
+    try {
+      // Start after the change is complete, also if it's part of a transaction.
+      await null;
+      for (let sent = -1, revision = this.setting("revision"); revision !== sent; revision = this.setting("revision")) {
+        await this.env.REGISTRY.getByName("registry").report(this.ctx.id.name!, { revision, newest: this.newest() }, this.overview());
+        sent = revision;
+      }
+    } catch {
+      // Nothing of a post belongs in a log.
+      console.error("overview_report_failed");
+    } finally {
+      this.reporting = false;
+    }
+  }
+
+  private newest() {
+    return this.sql.exec<{ id: number }>("SELECT COALESCE(MAX(id), 0) AS id FROM posts").one().id;
+  }
+
+  // Called by every poll with what the registry knows. An older registry knows nothing.
+  private checkReport({ revision = 0, newest = 0, reported_at = 0 }: Partial<Reported>) {
+    if (this.reporting) return;
+    if (this.setting("revision") > revision) this.ctx.waitUntil(this.report());
+    else if (this.newest() > newest || reported_at < Date.now() - reportMs) this.changed();
+  }
+
+  private tasks(status: Post["status"], since: number, limit: number, which = "1", ...values: (string | number)[]) {
+    // part_of is the task that this one was given for, or that the question is about. closing is the start
+    // of the post that finished it.
+    return this.sql.exec<Row & { part_of: number | null; closing: string | null }>(`
+      SELECT p.id, p.title, p.kind, p.author, p."to", p.status, p.claimed_by, p.lease_expires_at, p.completed_by,
+        p.closed_in, p.created_at, p.updated_at, iif(p."to" = 'operator', p.body, '') AS body,
+        iif(q.task = 0, q.id, q.task) AS part_of, substr(c.body, 1, 100) AS closing
+      FROM posts p INDEXED BY by_task LEFT JOIN posts q ON q.id = p.reply_to LEFT JOIN posts c ON c.id = p.closed_in
+      WHERE p.task = 0 AND p.status = ? AND p.updated_at > ? AND (${which}) ORDER BY p.updated_at DESC LIMIT ?
+    `, status, since, ...values, limit).toArray();
+  }
+
+  // Everything that the zone's overview may show of this board, field by field. No text of a post, except
+  // for the question to the operator and the plan, which are written for it.
+  private overview(): Overview {
+    const { questions, open, finished, finishedMs, counted, question, planLines, planLine } = overviewLimits;
+    const roster = this.agents();
+    const seen = new Map(this.sql.exec<{ agent_id: string; last_read_seq: number }>("SELECT * FROM reads").toArray()
+      .map(({ agent_id, last_read_seq }) => [agent_id, last_read_seq]));
+    const recently = Date.now() - finishedMs;
+    const newestFirst = (a: Row, b: Row) => b.id - a.id;
+    // SQLite counts a negative limit as none. Open tasks are few, and the total has to be right.
+    const unfinished = [...this.tasks("open", 0, -1), ...this.tasks("claimed", 0, -1)].sort(newestFirst);
+    const asked = unfinished.filter(p => p.to === "operator").reverse();
+    const waiting = unfinished.filter(p => p.to !== "operator");
+    // The newest ones, however old they are, because nobody has said that they're finished.
+    const answered = this.tasks("answered", 0, finished);
+    const task = ({ id, title, author, created_at, part_of }: Row & { part_of: number | null }) =>
+      ({ id, title, from: author, created_at, part_of });
+    const end = ({ updated_at, completed_by, closed_in }: Row) =>
+      ({ closed_at: updated_at, closed_by: completed_by, closed_in });
+    const plan = this.get(this.setting("plan"));
+    const lines = plan?.body.split("\n").map(line => line.trim().replace(/^[-*•]\s+/, "")).filter(Boolean) ?? [];
+    return {
+      agents: [...roster, ...(roster.some(a => a.agent_id === "cos") ? [] : [{ agent_id: "cos" as const, status: null, status_since: null, updated_at: null, acted_at: null }])]
+        .map(({ agent_id, status, status_since, updated_at, acted_at }) =>
+          ({ agent_id, status, since: status_since, heartbeat_at: updated_at, acted_at })),
+      questions: asked.slice(0, questions).map(p => ({ ...task(p), text: cut(p.body, question) })),
+      questions_total: asked.length,
+      open: [...waiting.slice(0, open), ...answered].map(p => ({
+        ...task(p), kind: p.kind, to: p.to, status: p.status as "open" | "claimed" | "answered",
+        started: p.to === "any" ? p.status === "claimed" : (seen.get(p.to) ?? 0) >= p.id,
+        claimed_by: p.claimed_by, lease_expires_at: p.lease_expires_at, news_at: p.updated_at,
+      })),
+      open_total: waiting.length,
+      answered_total: answered.length < finished ? answered.length : this.sql.exec<{ n: number }>(`
+        SELECT COUNT(*) AS n FROM (SELECT 1 FROM posts INDEXED BY by_task WHERE task = 0 AND status = 'answered' LIMIT ?)
+      `, counted).one().n,
+      finished: this.tasks("done", recently, finished, `p."to" <> 'operator'`)
+        .map(p => ({ ...task(p), kind: p.kind, to: p.to, ...end(p), verdict: verdictOf(p.closing ?? "") })),
+      // On their own, so that no number of finished tasks can push out who closed a question.
+      questions_closed: this.tasks("done", recently, finished, `p."to" = 'operator'`).map(p => ({ ...task(p), ...end(p) })),
+      plan: plan ? {
+        id: plan.id, from: plan.author, created_at: plan.created_at,
+        lines: lines.slice(0, planLines).map(line => cut(line, planLine)), lines_total: lines.length,
+      } : null,
+    };
+  }
+
+  // What an agent that goes idle still has open. It costs no extra call, and it reaches exactly the
+  // agents that need it.
+  private reminder(agent: AgentId) {
+    const now = Date.now(), recently = now - overviewLimits.finishedMs;
+    // A claim that has expired is on offer again, so it isn't its last holder's anymore.
+    const find = (status: Post["status"], since: number) => this.tasks(status, since, -1,
+      `p."to" = ? OR (p.claimed_by = ? AND p.lease_expires_at > ?) OR (p."to" = 'operator' AND p.author = ?)`, agent, agent, now, agent);
+    // What was only answered comes last. Otherwise it would hide what nobody has started.
+    const mine = [[...find("open", 0), ...find("claimed", 0)], find("answered", recently)]
+      .flatMap(list => list.sort((a, b) => a.id - b.id)).map(({ id, to, title, status }) => ({ id, to, title, status }));
+    return mine.length === 0 ? {} : {
+      open_tasks: mine.slice(0, 5), open_tasks_total: mine.length,
+      open_tasks_hint: "If one of these is finished, reply to it with done: true. It can go with your next answer, or in a quiet post (wake: false). Finish one that you claimed with board_complete.",
+    };
   }
 
   purge() {
@@ -190,7 +343,7 @@ export class ProjectBoard extends DurableObject<Env> {
   }
 
   listAgents() {
-    return reply({ agents: this.agents() });
+    return reply({ agents: this.agents().map(publicAgent) });
   }
 
   // An agent that can be offered work: idle, not CoS, with a usable session.
@@ -283,17 +436,20 @@ export class ProjectBoard extends DurableObject<Env> {
         hint: "Another live session is already registered for this seat. Confirm with the operator, then call board_register again with replace: true to take over the seat.",
       }, 409);
     }
+    const now = Date.now();
     this.sql.exec(`
-      INSERT INTO agents (agent_id, harness, account, session_id, status, capabilities, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO agents (agent_id, harness, account, session_id, status, capabilities, updated_at, status_since)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(agent_id) DO UPDATE SET
+        status_since = iif(agents.status = excluded.status, agents.status_since, excluded.status_since),
         session_id = COALESCE(excluded.session_id, agents.session_id),
         status = excluded.status, capabilities = excluded.capabilities, updated_at = excluded.updated_at
     `, id, harness, account, input.session_id ?? null, input.status ?? previous?.status ?? "idle",
-    JSON.stringify(input.capabilities ?? previous?.capabilities ?? []), Date.now());
+    JSON.stringify(input.capabilities ?? previous?.capabilities ?? []), now, now);
     const agent = this.agents().find(a => a.agent_id === id)!;
     this.updateAvailability(previous, agent);
-    return reply(agent);
+    this.changed();
+    return reply(publicAgent(agent));
   }
 
   heartbeat(id: AgentId, input: Args<"board_heartbeat">) {
@@ -304,38 +460,86 @@ export class ProjectBoard extends DurableObject<Env> {
       return error(400, "invalid_session_id");
     }
     this.sql.exec(`
-      UPDATE agents SET status = COALESCE(?, status), session_id = COALESCE(?, session_id),
-        updated_at = ? WHERE agent_id = ?
+      UPDATE agents SET status_since = iif(status = COALESCE(?1, status), status_since, ?3),
+        status = COALESCE(?1, status), session_id = COALESCE(?2, session_id), updated_at = ?3 WHERE agent_id = ?4
     `, input.status ?? null, input.session_id ?? null, Date.now(), id);
     const agent = this.agents().find(a => a.agent_id === id)!;
     this.updateAvailability(previous, agent);
-    return reply(agent);
+    // The same status again is news only once: it says that the agent has finished what it did since.
+    if (previous.status !== agent.status || (previous.acted_at ?? 0) > previous.updated_at) this.changed();
+    return reply({ ...publicAgent(agent), ...(input.status === "idle" && this.reminder(id)) });
   }
 
   post(author: AgentId, p: Args<"board_post">) {
     if (this.archived()) return error(409, "project_archived");
     // A post to any wakes one free agent at a time until one claims it.
     if (p.to === "any" && p.wake !== undefined) return error(400, "wake_not_allowed_for_any");
-    if (p.reply_to && !this.get(p.reply_to)) return error(404, "reply_not_found");
+    if (p.to === "operator" && p.wake) return error(400, "wake_not_allowed_for_operator");
+    if (p.to === "operator" && !p.title?.trim()) return error(400, "question_needs_title");
+    if (p.kind === "plan" && (p.to !== "all" || p.wake)) return error(400, "plan_is_a_quiet_post_to_all");
+    if (p.done !== undefined && !p.reply_to) return error(400, "done_needs_reply_to");
+    const parent = p.reply_to ? this.get(p.reply_to) : undefined;
+    if (p.reply_to && !parent) return error(404, "reply_not_found");
+    const card = this.taskOf(parent);
+    let about = card;
+    while (about?.to === "operator") about = this.taskOf(about.reply_to ? this.get(about.reply_to) : undefined);
+    const placed = place({ ...p, author, kind: p.kind ?? "note" }, card, about);
+    if (placed.refused !== undefined) return error(409, placed.refused);
+    const change = card && author === card.to && placed.change && this.unread(card) ? "open" : placed.change;
     const now = Date.now();
     const usual = p.to !== "all";
     const wake = p.wake === undefined || p.wake === usual ? null : Number(p.wake);
     const fields = [author, p.to, p.body, p.title ?? null, p.kind ?? "note", p.reply_to ?? null, wake];
     const first = this.repeated(fields, now - repeatMs);
+    const done = p.done === undefined ? null : Number(p.done);
     const row = first ?? this.sql.exec<Row>(`
-      INSERT INTO posts (author, "to", body, title, kind, reply_to, wake, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *
-    `, ...fields, now, now).one();
+      INSERT INTO posts (author, "to", body, title, kind, reply_to, wake, task, done, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *
+    `, ...fields, placed.task, done, now, now).one();
     if (!first && p.to === "any") this.schedule(row, now);
+    // Sending the same plan again also puts it back in place of somebody else's.
+    const plan = p.kind === "plan" && this.setting("plan") !== row.id;
+    if (plan) this.sql.exec("INSERT OR REPLACE INTO settings VALUES ('plan', ?)", String(row.id));
+    // A repeat does nothing, also if the task was opened again in the meantime. Only another word on done
+    // counts, and then it's as if the first post had said it.
+    const corrects = first && done !== null && first.done !== done;
+    if (corrects) this.sql.exec("UPDATE posts SET task = ?, done = ? WHERE id = ?", placed.task, done, first.id);
+    if (card && (!first || corrects)) this.move(card, change, row, now);
+    if (!first || corrects || plan) this.changed(author);
     // The author has the text. Its length shows that all of it arrived.
     const { body, ...sent } = shown(row);
     return reply({
       ...sent, body_chars: body.length,
-      ...(p.to !== "any" && p.to !== "all" && {
+      ...(p.to !== "any" && p.to !== "all" && p.to !== "operator" && {
         recipient_registered: this.sql.exec("SELECT 1 FROM agents WHERE agent_id = ?", p.to).toArray().length > 0,
       }),
+      ...(card && { task: { id: card.id, status: this.get(card.id)!.status } }),
       ...(first && { duplicate: true }),
     }, first ? 200 : 201);
+  }
+
+  // The task that a post is, or belongs to.
+  private taskOf(post: Row | undefined) {
+    return post?.task ? this.get(post.task) : post?.task === 0 ? post : undefined;
+  }
+
+  // Posts can cross. An agent can't have finished what the giver added since the agent last read.
+  private unread({ id, author, to }: Row) {
+    return this.sql.exec(`
+      SELECT 1 FROM posts WHERE "to" = ?1 AND id > COALESCE((SELECT last_read_seq FROM reads WHERE agent_id = ?1), 0)
+        AND task = ?2 AND author = ?3 AND kind IN ('task', 'review', 'run_sheet') LIMIT 1
+    `, to, id, author).toArray().length > 0;
+  }
+
+  // What the post does to its task. Any post in it is news, until the task is finished.
+  private move(card: Row, change: Card["status"] | undefined, { id, author }: Post, now: number) {
+    if (change === "done") {
+      this.sql.exec("UPDATE posts SET status = 'done', completed_by = ?, closed_in = ?, updated_at = ? WHERE id = ?", author, id, now, card.id);
+    } else if (change) {
+      this.sql.exec("UPDATE posts SET status = ?, completed_by = NULL, closed_in = NULL, updated_at = ? WHERE id = ?", change, now, card.id);
+    } else if (card.status !== "done") {
+      this.sql.exec("UPDATE posts SET updated_at = ? WHERE id = ?", now, card.id);
+    }
   }
 
   // The author's newest post that reaches the same agents, if these fields repeat it. An older
@@ -403,8 +607,7 @@ export class ProjectBoard extends DurableObject<Env> {
     // ack_through confirms posts the caller has already processed. It applies before
     // the read and stops at the newest post, so it cannot acknowledge a future one.
     if (agent && active && ack_through !== undefined) {
-      const newest = this.sql.exec<{ id: number }>("SELECT COALESCE(MAX(id), 0) AS id FROM posts").one().id;
-      cursor = this.advance(agent, cursor, Math.min(ack_through, newest));
+      cursor = this.advance(agent, cursor, Math.min(ack_through, this.newest()));
     }
     const from = since_seq ?? cursor;
     // Offers are guaranteed an eighth of the byte budget. Posts fill what the offers
@@ -449,6 +652,7 @@ export class ProjectBoard extends DurableObject<Env> {
       INSERT INTO reads (agent_id, last_read_seq) VALUES (?, ?)
       ON CONFLICT(agent_id) DO UPDATE SET last_read_seq = MAX(last_read_seq, excluded.last_read_seq)
     `, reader, through);
+    this.changed(reader);
     return through;
   }
 
@@ -493,6 +697,7 @@ export class ProjectBoard extends DurableObject<Env> {
           lease_expires_at = ?, updated_at = ? WHERE id = ?
       `, agent, claim_epoch, rotation, lease_expires_at, now, post_id);
       this.schedule(p, lease_expires_at, agent);
+      this.changed(agent);
       return reply({
         ok: true, post_id, claimed_by: agent, claim_epoch, lease_expires_at,
         renewed, reclaimed_after_expiry: p.status === "claimed" && !renewed,
@@ -507,6 +712,7 @@ export class ProjectBoard extends DurableObject<Env> {
         rotation = rotation + 1, release_reason = ?, updated_at = ? WHERE id = ?
     `, reason ?? null, now, p.id);
     this.schedule(p, now, p.claimed_by);
+    this.changed();
     return reply({ ok: true, post_id: p.id, status: "open", claim_epoch: p.claim_epoch });
   }
 
@@ -544,6 +750,7 @@ export class ProjectBoard extends DurableObject<Env> {
           result = ?, updated_at = ? WHERE id = ?
       `, agent, input.result ?? null, now, post_id);
       this.sql.exec("DELETE FROM offers WHERE post_id = ?", post_id);
+      this.changed(agent);
       return reply(done);
     });
   }
@@ -603,7 +810,8 @@ export class ProjectBoard extends DurableObject<Env> {
   }
 
   // Polling is a pure read. A release or lease expiry starts a fresh rotation.
-  pending(project_id: string) {
+  pending(project_id: string, reported?: Partial<Reported>) {
+    if (reported) this.checkReport(reported);
     // The roster is read at most once, and not at all when nothing is waiting.
     let loaded: Agent[] | undefined;
     const roster = () => loaded ??= this.agents();

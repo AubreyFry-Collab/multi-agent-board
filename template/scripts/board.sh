@@ -14,10 +14,11 @@ Usage: scripts/board.sh COMMAND
   wake [--part N]               show all new posts. Saves them before the board counts them as read
   wake --since [ID] [--part N]  show the posts after ID and mark nothing. 0 shows all. Default: the last 100 and newer
   open ID... [--part N]         show up to 20 posts whole
-  post --to AGENT|all|any --title-file FILE --body-file FILE
-       [--kind note|task|review|run_sheet|status] [--reply-to ID] [--wake|--no-wake]
-  reply ID --title-file FILE --body-file FILE [--kind KIND] [--wake|--no-wake]
-  status idle|busy|offline
+  post --to AGENT|all|any|operator --title-file FILE --body-file FILE
+       [--kind note|task|review|run_sheet|status|plan] [--reply-to ID] [--wake|--no-wake] [--done|--not-done]
+  reply ID --title-file FILE --body-file FILE [--kind KIND] [--wake|--no-wake] [--done|--not-done]
+                                --done says that the task you reply to is finished
+  status idle|busy|offline      idle also lists your open tasks
 USAGE
   exit 2
 }
@@ -334,7 +335,7 @@ open_posts() {
 }
 
 send() { # post ... | reply ID ...
-  local reply=null wake=null to='' kind=note title='' body='' json id
+  local reply=null wake=null done=null to='' kind=note title='' body='' json id
   if [[ $1 == reply ]]; then
     is_id "${2:-}" || usage
     reply=$2 to=author
@@ -345,6 +346,8 @@ send() { # post ... | reply ID ...
     case $1 in
       --wake) wake=true; shift; continue ;;
       --no-wake) wake=false; shift; continue ;;
+      --done) done=true; shift; continue ;;
+      --not-done) done=false; shift; continue ;;
     esac
     [[ ${2:-} ]] || usage
     case $1 in
@@ -357,7 +360,7 @@ send() { # post ... | reply ID ...
     esac
     shift 2
   done
-  [[ $to && $title && $body ]] || usage
+  [[ $to && $title && $body && ( $done == null || $reply != null ) ]] || usage
   [[ -r $title && -r $body ]] || fail "can't read $title or $body. Nothing was sent"
   setup
   if [[ $to == author ]]; then
@@ -368,12 +371,13 @@ send() { # post ... | reply ID ...
   # stops at a NUL in jq 1.6.
   # shellcheck disable=SC2016
   json=$(jq -nr --rawfile title "$title" --rawfile body "$body" --arg to "$to" --arg kind "$kind" \
-    --argjson reply "$reply" --argjson wake "$wake" '($title | rtrimstr("\n")) as $title | ($body | rtrimstr("\n")) as $body
+    --argjson reply "$reply" --argjson wake "$wake" --argjson finished "$done" '($title | rtrimstr("\n")) as $title | ($body | rtrimstr("\n")) as $body
     | if ($title | length) > 300 or ($body | length) > 16384
       then "The title has \($title | length) characters, and 300 are allowed. The text has \($body | length), and 16384 are allowed"
       elif $title + $body | split("\ufffd") | length > 1 then "The title or the text has a character that is not UTF-8, or U+FFFD"
       else {to: $to, kind: $kind, title: $title, body: $body} + (if $reply then {reply_to: $reply} else {} end)
-        + (if $wake == null then {} else {wake: $wake} end) | tojson end') || fail "can't read $title or $body. Nothing was sent"
+        + (if $wake == null then {} else {wake: $wake} end) + (if $finished == null then {} else {done: $finished} end)
+        | tojson end') || fail "can't read $title or $body. Nothing was sent"
   [[ $json == '{'* ]] || fail "$json. Nothing was sent"
   if call POST /posts "$json" && [[ $code == 4* ]]; then
     [[ $answer != *'"invalid_arguments"'* ]] || fail 'not sent: the board says invalid_arguments. Check --to and --kind, and that the text is not blank'
@@ -386,6 +390,7 @@ They show only the titles of your own posts, so open each one that it could be a
   # cos is woken by webhook, so it needs no registration.
   field '(if .duplicate then "The board already had it" else "Sent" end) + ": #\(.id) to \(.to)"
     + (if .recipient_registered == false and .to != "cos" then ". But \(.to) is not registered, so nobody is woken" else "" end)
+    + (if (.task | type) == "object" then ". Task #\(.task.id) is \(.task.status) now" else "" end)
     + (if .to == .author then ". That is you. To reach somebody else: scripts/board.sh post --to AGENT --reply-to ID" else "" end)'
 }
 
@@ -413,6 +418,10 @@ case $command in
     [[ $# == 2 && $2 =~ ^(idle|busy|offline)$ ]] || usage
     setup
     call POST /agents/heartbeat "{\"status\":\"$2\"}" && [[ $code == 200 ]] || failed ''
-    field '"\(.agent_id) is \(.status)"' ;;
+    # shellcheck disable=SC2016
+    field '"\(.agent_id) is \(.status)", if (.open_tasks | type) == "array" then
+      "Still open for you: \(.open_tasks_total). If one of them is finished, reply to it with --done, for example together with --no-wake. One that you claimed is finished with board_complete:",
+      (.open_tasks[] | "  #\(.id)" + (if .to == "operator" then ", your question to the operator" else ", \(.status)" end) + ": "
+        + (.title // "without a title" | gsub("[\\p{Cc}\\p{Cf}\\s]+"; " "))) else empty end' ;;
   *) usage ;;
 esac

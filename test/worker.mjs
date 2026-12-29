@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 
-const roles = ["admin", "poller", "claude1", "claude2", "codex", "cursor", "cos"];
+const roles = ["admin", "poller", "viewer", "claude1", "claude2", "codex", "cursor", "cos"];
 const tokens = Object.fromEntries(roles.map(role => [role, randomUUID()]));
 
 export async function localWorker(after, overrides = {}, environment = "zone-a",

@@ -4,8 +4,9 @@
 // confirmed that the project is gone. Without --confirm, it changes nothing and prints what is there.
 // The answer is one line of JSON. "state" stands for all of it. --confirm needs it back and clears nothing
 // if anything has changed since, because a new project can use the same ID. Running it twice does no harm.
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, fstatSync, openSync, readFileSync, rmdirSync, rmSync, statSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, rmdirSync, rmSync, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { parseArgs } from "node:util";
 import { validProject, validZone } from "../src/rules.mjs";
@@ -26,17 +27,82 @@ function readOptional(read) {
   }
 }
 
+// Only complete lines count as evidence of a launch. A truncated write may end in a valid-looking ID.
+function completeLines(record) {
+  return (record ?? "").split("\n").slice(0, -1);
+}
+
+// swarm-start.sh writes this complete marker before the new session has an ID.
+const launchStart = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z-[0-9a-f]{8}$/;
+
+// Return only the status of an ID in this project's plan. Never send other projects' records back.
+function usage(root, project, file, seat, id) {
+  try {
+    if (seat === "cursor") {
+      if (!file) return "unknown";
+      const agents = readCursorRecords(file);
+      for (const [name, entry] of Object.entries(agents)) {
+        if (name === project) continue;
+        if (entry?.cursor != null && !validCursorAgentId(entry.cursor)) return "unknown";
+        if (entry?.cursor?.toLowerCase() === id.toLowerCase()) return "saved";
+      }
+    }
+    const seats = seat.startsWith("claude") ? ["claude1", "claude2"] : [seat];
+    for (const other of readOptional(() => readdirSync(root, { withFileTypes: true })) ?? []) {
+      if (!other.isDirectory()) return "unknown";
+      if (other.name === project) continue;
+      for (const name of seats) {
+        const path = join(root, other.name, name);
+        const record = readOptional(() => lstatSync(path));
+        if (!record) continue;
+        if (!record.isFile()) return "unknown";
+        const lines = readFileSync(path, "utf8");
+        if (lines.split("\n").some(line => line.toLowerCase() === id.toLowerCase())) return "launch";
+        const last = completeLines(lines).at(-1);
+        if (!lines.endsWith("\n") || (!SEATS[name](last) && !launchStart.test(last))) return "unknown";
+      }
+    }
+    return "free";
+  } catch {
+    return "unknown";
+  }
+}
+
+function archiveCodex(thread) {
+  // As for wakes, pass only the CLI settings. Keep cleanup independent of the installed poller version.
+  const { HOME, PATH, LANG, USER, XDG_CONFIG_HOME, CODEX_HOME } = process.env;
+  const script = join(import.meta.dirname, "archive-codex-cloud.py");
+  const result = spawnSync("python3", ["-B", script, thread], {
+    env: { HOME, PATH, LANG, USER, XDG_CONFIG_HOME, CODEX_HOME }, cwd: HOME,
+    stdio: ["ignore", "pipe", "ignore"], encoding: "utf8", maxBuffer: 256, timeout: 25_000, killSignal: "SIGKILL",
+  });
+  if (result.status === 0) return "yes";
+  if (result.status === 3) return "gone";
+  const reason = result.stdout?.trim();
+  return result.status === 1 && /^(?:version|(?:old|screen|timeout) \d+\.\d+\.\d+)$/.test(reason) ? reason : "no";
+}
+
 async function main() {
   const text = { type: "string" };
-  const { "project-id": project, confirm, state, "archive-cursor": archive, "cursor-agents-file": file } =
-    parseArgs({ options: { "project-id": text, confirm: text, state: text, "archive-cursor": text, "cursor-agents-file": text } }).values;
+  const list = { type: "string", multiple: true, default: [] };
+  const options = {
+    "project-id": text, confirm: text, state: text, "cursor-agents-file": text,
+    registered: list, "archive-cursor": list, "archive-codex": list,
+  };
+  const { "project-id": project, confirm, state, "cursor-agents-file": file, registered,
+    "archive-codex": threads, "archive-cursor": cursors } = parseArgs({ options }).values;
   const { TRUST_ZONE: zone, HOME: home } = process.env;
+  const board = registered.map(pair => pair.split("="));
+  const targets = [...threads.map(id => ["codex", id]), ...cursors.map(id => ["cursor", id])];
+  const valid = pair => pair.length === 2 && Object.hasOwn(SEATS, pair[0]) && SEATS[pair[0]](pair[1]);
   if (!validProject(project) || !validZone(zone) || !home || !isAbsolute(home) || (file && !isAbsolute(file))
     || (confirm !== undefined && (confirm !== project || !state))
-    || (archive !== undefined && (confirm === undefined || !validCursorAgentId(archive)))) throw new Error("invalid_options");
+    || (targets.length && confirm === undefined) || !board.every(valid) || !targets.every(valid)
+    || new Set(targets.map(([, id]) => id.toLowerCase())).size !== targets.length) throw new Error("invalid_options");
 
   // The same folder and the same lock as in swarm-start.sh.
-  const folder = join(home, ".local/state/agent-board/launches", zone, project);
+  const root = join(home, ".local/state/agent-board/launches", zone);
+  const folder = join(root, project);
   const lockFile = join(folder, "lock");
   const records = Boolean(readOptional(() => statSync(folder)));
   let lock;
@@ -47,34 +113,43 @@ async function main() {
       || readOptional(() => statSync(lockFile))?.ino !== fstatSync(lock).ino) throw new Error("launch_running");
   }
   // From here on, no launch can change the records that are cleared below.
-  const started = Object.keys(SEATS).map(seat => readOptional(() => readFileSync(join(folder, seat), "utf8")) ?? null);
+  const started = Object.keys(SEATS).map(seat => readOptional(() => {
+    const path = join(folder, seat);
+    if (!lstatSync(path).isFile()) throw new Error("invalid_launch_record");
+    return readFileSync(path, "utf8");
+  }) ?? null);
   // A Cursor agent was started, so there's an entry somewhere. Never call that "nothing left".
   if (!(file && existsSync(file)) && started[3]?.split("\n").some(validCursorAgentId)) throw new Error("no_cursor_agents_file");
   const agents = file ? readCursorRecords(file) : {};
   const saved = Object.hasOwn(agents, project);
   const entry = JSON.stringify(agents[project]);
   const cursor = saved && validCursorAgentId(agents[project]?.cursor) ? agents[project].cursor : null;
-  const shared = cursor !== null && Object.keys(agents)
-    .some(other => other !== project && String(agents[other]?.cursor).toLowerCase() === cursor.toLowerCase());
-  const now = createHash("sha256").update(JSON.stringify([records, started, saved && entry])).digest("hex");
-
+  const sessions = Object.entries(SEATS).flatMap(([seat, valid], i) =>
+    [...new Set(completeLines(started[i]).filter(valid))].map(id => [seat, id]));
+  if (cursor) sessions.push(["cursor", cursor]);
+  const known = [...board, ...sessions];
+  // Registration disappears with the board. Bind that pre-deletion snapshot to the seat host's state too.
+  const now = createHash("sha256").update(JSON.stringify([records, started, saved && entry, registered])).digest("hex");
+  const check = (seat, id) => usage(root, project, file, seat, id);
   if (confirm === undefined) {
-    // Every session that was ever started for the project, not only the last one.
-    const sessions = Object.entries(SEATS).flatMap(([seat, valid], i) =>
-      [...new Set((started[i] ?? "").split("\n").filter(valid))].map(id => [seat, id]));
+    const checks = Object.fromEntries(known.map(([seat, id]) => [id, check(seat, id)]));
     const launch = readOptional(() => openSync(lockFile, "r"));
     const running = launch !== undefined && !flock(["--shared", "--nonblock", "3"], launch);
     if (launch !== undefined) closeSync(launch);
-    return { records, sessions, saved, cursor, shared, running, state: now };
+    return { records, sessions, saved, checks, running, state: now };
   }
-  if (state !== now) throw new Error("changed");
-
-  // Only the agent that was started for this project and that the person has seen in the preview.
-  let archived = null;
-  if (archive !== undefined) {
-    if (cursor?.toLowerCase() !== archive.toLowerCase()) throw new Error("changed");
-    archived = shared ? "shared" : await postCursor(`/v1/agents/${cursor}/archive`, {}, { env: process.env })
-      .then(({ ok, status }) => ok ? "yes" : status === 404 ? "gone" : "no", () => "no");
+  // Validate the entire batch before the first request. A final check can remove a target, never add one.
+  if (state !== now || targets.some(([seat, id]) => !known.some(([s, value]) => seat === s && id === value))) {
+    throw new Error("changed");
+  }
+  const results = {};
+  for (const [seat, id] of targets) {
+    const use = check(seat, id);
+    if (use !== "free") results[id] = use;
+    else if (seat === "codex") results[id] = archiveCodex(id);
+    else results[id] = await postCursor(`/v1/agents/${id}/archive`, {}, { env: process.env })
+      .then(({ ok, status, conflict }) => ok || (status === 409 && conflict === "agent_archived") ? "yes"
+        : status === 404 ? "not-found" : status === 410 ? "gone" : "no", () => "no");
   }
   if (saved) changeCursorRecord(file, project, current => {
     if (JSON.stringify(current) !== entry) throw new Error("changed");
@@ -85,7 +160,7 @@ async function main() {
     rmdirSync(folder);
     closeSync(lock);
   }
-  return { cleared: true, archived };
+  return { cleared: true, results };
 }
 
 main().then(answer => console.log(JSON.stringify(answer)), error => {

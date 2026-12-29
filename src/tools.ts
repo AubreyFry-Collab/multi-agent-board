@@ -59,6 +59,8 @@ export const tools = {
   },
   board_post: mutation(schemas.board_post, "Post to one agent, all (broadcast), or any (open for claim)."
     + " A post to one agent wakes it, and a post to all wakes nobody. wake changes that for one post: true with all wakes every agent but you, so use it only if everyone has to know right away. false with one agent waits until that agent reads the board anyway, so never use it for a question, a task or a stop. any doesn't take it."
+    + " A post of the kind task, review or run_sheet to one agent is a task. Always answer it with reply_to. done: true says that the task you reply to is finished, and done: false that it isn't. A review or run_sheet is also finished by a reply that starts with APPROVED: or CHANGE FIRST:, or is of the kind review and goes to its author."
+    + " operator is for a question to the operator: the title is the question, it wakes nobody, and only done: true in a reply to it closes it. An answer on the board is never an approval. plan is the whole project's plan, which the operator sees: claude1 posts it, as a quiet post to all with one item per line, and it replaces the last one."
     + " The same post sent again within 5 minutes isn't stored or woken for again: the answer is the first post, with duplicate: true. That holds only if you've posted nothing else since and the board has fewer than 50 newer posts. Otherwise look for it first. If you mean it again, change the title.",
     (board, agent, args) => board.post(agent, args)),
   board_read: {
@@ -110,12 +112,12 @@ export const toolList = Object.entries(tools).map(([name, tool]) => ({
 
 export async function poll(env: Env) {
   const projects = await registry(env).activeBoards();
-  const feeds = await Promise.all(projects.map(async ({ project_id, board_name, archiving }) => {
+  const feeds = await Promise.all(projects.map(async ({ project_id, board_name, archiving, ...reported }) => {
     // The archive may have stalled the board itself. Report it as unavailable
     // so the poller keeps its retry history if the archive fails.
     if (archiving) return null;
     try {
-      return await env.BOARD.getByName(board_name).pending(project_id);
+      return await env.BOARD.getByName(board_name).pending(project_id, reported);
     } catch {
       return null;
     }

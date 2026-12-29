@@ -1,12 +1,13 @@
 import { AGENT_IDS } from "./rules.mjs";
 
 export type AgentId = typeof AGENT_IDS[number];
-const identities = [...AGENT_IDS, "admin", "poller"] as const;
+// The viewer is optional. It can only read the zone's overview.
+const identities = [...AGENT_IDS, "admin", "poller", "viewer"] as const;
 export type Identity = typeof identities[number];
 export type Secrets = Partial<Record<`TOKEN_${Uppercase<Identity>}`, string>>;
 
 export function isAgent(identity: Identity): identity is AgentId {
-  return identity !== "admin" && identity !== "poller";
+  return (AGENT_IDS as readonly string[]).includes(identity);
 }
 
 async function digest(token: string) {

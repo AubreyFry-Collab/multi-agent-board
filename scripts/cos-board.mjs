@@ -8,8 +8,8 @@ import { loadPrivateConfig } from "./private-config.mjs";
 import { retryDelayMs } from "./retry-after.mjs";
 
 const VALID_STATUS = new Set(["idle", "busy", "offline"]);
-const VALID_TO = new Set([...AGENT_IDS, "any", "all"]);
-const VALID_KIND = new Set(["note", "task", "review", "run_sheet", "status"]);
+const VALID_TO = new Set([...AGENT_IDS, "any", "all", "operator"]);
+const VALID_KIND = new Set(["note", "task", "review", "run_sheet", "status", "plan"]);
 const VALID_TOKEN = /^[!-~]+$/;
 
 export function parseEnvText(text) {
@@ -129,6 +129,7 @@ export function parseArgs(argv) {
   const [command, ...args] = rest;
   switch (command) {
     case "zone":
+    case "overview":
     case "projects": {
       if (args.length > 0) throw new Error("unexpected_arguments");
       return { command, zone, envFile };
@@ -188,6 +189,7 @@ export function parseArgs(argv) {
       let kind;
       let reply_to;
       let wake;
+      let done;
       for (let i = 1; i < args.length; i++) {
         const flag = args[i];
         if (flag === "--to") {
@@ -210,6 +212,8 @@ export function parseArgs(argv) {
           i++;
         } else if (flag === "--wake" || flag === "--no-wake") {
           wake = flag === "--wake";
+        } else if (flag === "--done" || flag === "--not-done") {
+          done = flag === "--done";
         } else {
           throw new Error("unknown_flag");
         }
@@ -218,7 +222,7 @@ export function parseArgs(argv) {
       if (body !== undefined && bodyFile !== undefined) throw new Error("conflicting_body_flags");
       if (body === undefined && bodyFile === undefined) throw new Error("missing_body");
       if (kind !== undefined && !VALID_KIND.has(kind)) throw new Error("invalid_kind");
-      return { command, project_id, to, body, bodyFile, title, kind, reply_to, wake, zone, envFile };
+      return { command, project_id, to, body, bodyFile, title, kind, reply_to, wake, done, zone, envFile };
     }
     case "register": {
       if (args.length < 1) throw new Error("missing_project_id");
@@ -268,6 +272,8 @@ export function buildRequest(parsed, { origin, token, readFile = readFileSync })
   switch (parsed.command) {
     case "zone":
       return { method: "GET", url: new URL("/api/zone", origin).href, headers };
+    case "overview":
+      return { method: "GET", url: new URL("/api/overview", origin).href, headers };
     case "projects":
       return { method: "GET", url: new URL(base, origin).href, headers };
     case "agents":
@@ -297,6 +303,7 @@ export function buildRequest(parsed, { origin, token, readFile = readFileSync })
         ...(parsed.kind !== undefined ? { kind: parsed.kind } : {}),
         ...(parsed.reply_to !== undefined ? { reply_to: parsed.reply_to } : {}),
         ...(parsed.wake !== undefined ? { wake: parsed.wake } : {}),
+        ...(parsed.done !== undefined ? { done: parsed.done } : {}),
       };
       return {
         method: "POST",
@@ -356,12 +363,13 @@ export function formatSafeError(error) {
 const COMMANDS = {
   zone: ["zone"],
   projects: ["projects"],
+  overview: ["overview"],
   agents: ["agents <project_id>"],
   read: [
     "read <project_id> [--since-seq N] [--limit N] [--max-bytes N] [--no-ack | --ack=false]",
     "read <project_id> --post N",
   ],
-  post: ["post <project_id> --to <target> (--body TEXT | --body-file PATH) [--title TEXT] [--kind KIND] [--reply-to N] [--wake | --no-wake]"],
+  post: ["post <project_id> --to <target> (--body TEXT | --body-file PATH) [--title TEXT] [--kind KIND] [--reply-to N] [--wake | --no-wake] [--done | --not-done]"],
   register: ["register <project_id> [--status idle|busy|offline] [--replace]"],
   heartbeat: ["heartbeat <project_id> --status <idle|busy|offline>"],
 };
