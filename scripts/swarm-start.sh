@@ -4,9 +4,9 @@ set -euo pipefail
 export -n TOKEN_ADMIN TOKEN_COS CURSOR_API_KEY
 
 usage() {
-  echo 'Usage: swarm-start.sh --project-id SLUG --repo OWNER/NAME [--owner OWNER] [--existing-repo | --seats-only] [--name TEXT] [--directory PARENT] [--spawn-claude 1|2]... [--spawn-codex] [--spawn-cursor] [--cursor-agents-file PATH] [--collaborator LOGIN] [--replace SEAT=LAST]...' >&2
+  echo 'Usage: swarm-start.sh --project-id SLUG --repo OWNER/NAME [--owner OWNER] [--existing-repo | --seats-only] [--board-url-from-env] [--name TEXT] [--directory PARENT] [--spawn-claude 1|2]... [--spawn-codex] [--spawn-cursor] [--cursor-agents-file PATH] [--collaborator LOGIN] [--replace SEAT=LAST]...' >&2
   echo 'With --seats-only: [--check] [--directory -, for a Git bundle on standard input]' >&2
-  echo 'Claude: [--claude-model MODEL] [--claude-effort low|medium|high|xhigh|max] [--claude-permission-mode acceptEdits|auto|plan]' >&2
+  echo 'Claude: [--claude-model MODEL] [--claude-effort low|medium|high|xhigh|max] [--claude-permission-mode acceptEdits|auto|plan] [--claude1-environment ID] [--claude2-environment ID]' >&2
   echo 'Codex: [--env ENV_ID] [--model MODEL] [--effort low|medium|high|xhigh|max|ultra]' >&2
   echo 'Cursor: [--cursor-model ID [--cursor-param ID=VALUE]...]' >&2
   exit 2
@@ -16,13 +16,14 @@ fail() { echo "$1" >&2; exit 1; }
 scripts=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 root=${scripts%/*}
 project='' repo='' expected_owner='' existing_repo=false seats_only=false name='' parent=. codex=false collaborator=''
-claude=() check=false
-declare -A replace=()
+claude=() check=false installer_options=()
+declare -A replace=() environments=()
 # How a launch record names a launch: its start time, its session ID or a checksum.
 launch_name='[a-zA-Z0-9][a-zA-Z0-9:_-]{0,199}'
 cursor=false cursor_agents_file=${CURSOR_AGENTS_FILE:-}
 claude_args=() codex_args=() cursor_args=() codex_env=${CODEX_CLOUD_ENV_ID:-}
 while (( $# )); do
+  if [[ $1 == --board-url-from-env ]]; then installer_options=(--board-url-from-env); shift; continue; fi
   if [[ $1 == --existing-repo ]]; then existing_repo=true; shift; continue; fi
   if [[ $1 == --seats-only ]]; then seats_only=true; shift; continue; fi
   if [[ $1 == --check ]]; then check=true; shift; continue; fi
@@ -45,6 +46,8 @@ while (( $# )); do
       replace[${BASH_REMATCH[1]}]=${BASH_REMATCH[2]} ;;
     --cursor-agents-file) cursor_agents_file=$2 ;;
     --claude-model|--claude-effort|--claude-permission-mode) claude_args+=("--${1#--claude-}" "$2") ;;
+    # An environment belongs to one account, so each one has its own option.
+    --claude1-environment|--claude2-environment) environments[${1:2:7}]=$2 ;;
     --env) codex_env=$2; codex_args+=("$1" "$2") ;;
     --model|--effort) codex_args+=("$1" "$2") ;;
     --cursor-model|--cursor-param) cursor_args+=("--${1#--cursor-}" "$2") ;;
@@ -65,6 +68,9 @@ if [[ $seats_only == true && $check == false && ${#claude[@]} == 0 && $codex == 
   fail 'Request at least one seat with --seats-only (--spawn-claude, --spawn-codex, --spawn-cursor or TOKEN_COS)'
 fi
 [[ ${#claude_args[@]} == 0 || ${#claude[@]} != 0 ]] || fail 'The --claude-* options need --spawn-claude'
+for seat in "${!environments[@]}"; do
+  [[ " ${claude[*]} " == *" ${seat#claude} "* ]] || fail "The --$seat-environment option needs --spawn-claude ${seat#claude}"
+done
 [[ ${#cursor_args[@]} == 0 || $cursor == true ]] || fail 'The --cursor-model and --cursor-param options need --spawn-cursor'
 if [[ $cursor == true ]]; then
   [[ -n ${CURSOR_API_KEY:-} && ! $CURSOR_API_KEY =~ [[:space:]] ]] || fail 'Missing or invalid Cursor API key'
@@ -100,7 +106,9 @@ fi
 seat_options() {
   read -ra options <<<"${saved[$1]}"
   case $1 in
-    claude*) options+=("${claude_args[@]}") ;;
+    claude*)
+      options+=("${claude_args[@]}")
+      [[ ! -v environments[$1] ]] || options+=(--environment "${environments[$1]}") ;;
     codex) options+=("${codex_args[@]}") ;;
     # Parameters belong to one model, so the command line replaces the saved model and parameters together.
     cursor) [[ ${#cursor_args[@]} == 0 ]] || options=("${cursor_args[@]}") ;;
@@ -116,6 +124,13 @@ for seat in "${seats[@]}"; do
   seat_options "$seat"
   (unset GH_TOKEN "${token_envs[@]}"; "$scripts/spawn-${seat%[12]}.sh" --check "${options[@]}") ||
     fail "Invalid launch options for $seat. Check the command line and seat_defaults in the private config file"
+  # Otherwise a session can land in an environment that was made for another project. Without any saved
+  # settings, that's only a warning, because an account with a single environment needs no choice.
+  if [[ $seat == claude* && " ${options[*]} " != *' --environment '* ]]; then
+    problem="No cloud environment is set for $seat, so Claude takes one from the account's list. Put its ID into seat_defaults.$seat.environment in the private config file, or use --$seat-environment"
+    [[ ${saved[*]} != *--* ]] || fail "$problem"
+    echo "Warning: $problem" >&2
+  fi
 done
 
 # Report every missing requirement before anything is created, registered or pushed.
@@ -212,6 +227,8 @@ seat_status=() blocked=()
 for seat in "${seats[@]}"; do
   read_record "$seat"
   seat_options "$seat"
+  # The zone's settings name the environment for Codex.
+  if [[ $seat == codex && " ${options[*]} " != *' --env '* ]]; then options+=(--env "$codex_env"); fi
   seat_status+=("$seat $last ${options[*]}")
   [[ $last == "${replace[$seat]:-none}" ]] || blocked+=("--replace $seat=$last")
 done
@@ -221,6 +238,7 @@ elif (( ${#blocked[@]} )); then
   fail "Nothing was started, because of an earlier launch. Leave out the agents that are running. For each of the others, a person first has to check that no session is left. Then use: ${blocked[*]}"
 fi
 
+retry_options=("--existing-repo" "${installer_options[@]}")
 export BOARD_URL=${BOARD_URL%/} PROJECT_ID=$project PROJECT_NAME=${name:-$project} REPO_FULL_NAME=$repo
 TOKEN_ADMIN="${TOKEN_ADMIN:-}" node --input-type=module <<'NODE'
 const env = process.env;
@@ -364,7 +382,7 @@ if [[ $created == true ]]; then
   GIT_TERMINAL_PROMPT=0 git "${git_auth[@]}" push -u origin main >/dev/null 2>&1 || {
     hint=
     [[ ! -d .github/workflows ]] || hint=' The GitHub token needs permission to push workflow files.'
-    fail "Template push failed.$hint Push the commit in $PWD, then finish with --existing-repo and another --directory"
+    fail "Template push failed.$hint Push the commit in $PWD, then finish with ${retry_options[*]} and another --directory"
   }
   gh api -X PATCH "repos/$repo" -f default_branch=main >/dev/null 2>&1 ||
     echo "Warning: could not confirm main as the default branch of $repo" >&2
@@ -378,8 +396,11 @@ if [[ $seats_only == true ]]; then
     found=false
     while IFS= read -r line; do
       [[ $line == "$key="* ]] || continue
+      [[ $key != BOARD_URL || $found == false ]] || fail "BOARD.md repeats $key"
       found=true
       value=${line#*=} expected=${!key}
+      # The launcher already validated the real origin from its zone settings.
+      if [[ $key == BOARD_URL && $value == 'from the environment' ]]; then continue; fi
       # GitHub names are case-insensitive.
       if [[ $key == REPO_FULL_NAME ]]; then value=${value,,} expected=${expected,,}; fi
       [[ $value == "$expected" ]] || fail "BOARD.md has a different $key than this command"
@@ -396,7 +417,7 @@ if [[ $seats_only == false ]]; then
   for key in BOARD_URL TRUST_ZONE PROJECT_ID CONNECTOR_NAME PROJECT_NAME REPO_FULL_NAME; do
     [[ ${!key} != *"$TOKEN_ADMIN"* ]] || fail 'Refusing to write an admin credential'
   done
-  installed=$(BOARD_PRIVATE_CONFIG="${config_path:-}" python3 -I -B "$scripts/install-board.py" --onboard --apply --paths) || exit 1
+  installed=$(BOARD_PRIVATE_CONFIG="${config_path:-}" python3 -I -B "$scripts/install-board.py" --onboard --apply --paths "${installer_options[@]}") || exit 1
   mapfile -t board_files <<<"$installed"
   if [[ $existing_repo == true ]]; then
     ignored=$(git check-ignore -- "${board_files[@]}") || [[ $? == 1 ]] || fail 'Could not check ignored files'
@@ -470,7 +491,7 @@ NODE
 if [[ $seats_only == false ]]; then
   share_repo
   register_project || {
-    [[ $created == false ]] || echo 'The template is already pushed, so finish with --existing-repo and another --directory' >&2
+    [[ $created == false ]] || echo "The template is already pushed, so finish with ${retry_options[*]} and another --directory" >&2
     exit 1
   }
   unset TOKEN_ADMIN
@@ -480,8 +501,9 @@ if [[ $seats_only == false ]]; then
 fi
 
 if [[ $check == true ]]; then
-  # For swarm-launch.mjs: whether a launch is running, then each seat's last launch and settings.
-  printf '%s\n' "running=$launch_running" "${seat_status[@]}"
+  # For swarm-launch.mjs: whether a launch is running, then each seat's last launch and settings. Both can be on
+  # different computers, so raise the number in both files when what the plan says about a launch changes.
+  printf '%s\n' "plan=2 running=$launch_running" "${seat_status[@]}"
   exit 0
 fi
 

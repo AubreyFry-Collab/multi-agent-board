@@ -13,7 +13,7 @@ const LOGIN = /^[a-zA-Z0-9][a-zA-Z0-9-]*$/;
 const ENV_NAME = /^[A-Z][A-Z0-9_]*$/;
 const LINE = /^[^\r\n]*\S[^\r\n]*$/;
 // What seat_defaults can hold for each agent. The launchers check the values.
-const CLAUDE_SETTINGS = ["model", "effort", "permission_mode"];
+const CLAUDE_SETTINGS = ["model", "effort", "permission_mode", "environment"];
 const SEAT_SETTINGS = {
   claude1: CLAUDE_SETTINGS, claude2: CLAUDE_SETTINGS, codex: ["model", "effort"], cursor: ["model", "params"],
 };

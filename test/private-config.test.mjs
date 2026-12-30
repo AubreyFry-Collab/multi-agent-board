@@ -84,7 +84,7 @@ test("the published example config is valid and shows every supported setting", 
   assert.deepEqual(stdout.split("\n"), [
     "EXAMPLE_ZONE_GITHUB_TOKEN", "Example User", "user@example.com", "EXAMPLE_ACCOUNT_GITHUB_TOKEN", "example-helper",
     "Example Default", "default@example.com", "EXAMPLE_ZONE_GITHUB_TOKEN EXAMPLE_ACCOUNT_GITHUB_TOKEN",
-    "--model example-model --effort high --permission-mode auto", "--model example-model --effort medium --permission-mode acceptEdits",
+    "--model example-model --effort high --permission-mode auto --environment env_example1", "--model example-model --effort medium --permission-mode acceptEdits --environment env_example2",
     "--model example-model --effort high", "--model example-model --param example-setting=high",
     resolve("private.example/template"), "",
   ]);

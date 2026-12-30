@@ -269,13 +269,14 @@ There is still a judgment call. Someone who knows the project has to decide whic
 - **It could have archived an agent that nobody had seen in the preview.** The deletion looked up the agent again, instead of using what the person had confirmed. The lead agent's answer was the rule above: use only what the person has confirmed. It solved most of the first round.
 - **It could have deleted the wrong folder.** If another copy of the project had been put in the same place after the preview, the second version would have deleted that one, with all new work in it. Now it recognizes the exact folder and not only its path.
 - **One of our new tests was wrong.** It was green on the author's computer and in our automatic tests, where files are kept in memory. On a normal disk, it failed now and then. We noticed only because we also tested the public copy before the release.
+- **Archiving the Codex thread by script failed twice in real use.** We found no documented command that archives a cloud thread, so the script goes through Codex's own menu and checks the screen before every key. Both times, the thread was still active afterwards. Our best explanation is that the script left after 0.1 seconds, before Codex was done. It waits 3 seconds now, and with the next real thread, it worked.
 - **Some messages were misleading.** The real test showed that, not the reviews. For example, one said "Sessions (none)" while two kinds of sessions still had to be archived. We've rewritten those messages since.
 
 We also broke the script on purpose, in 43 ways. In the end, the tests noticed all of them. In the first version, they had missed 2 of 24.
 
 **Limits**
 
-- One real test isn't a track record.
+- One real test isn't a track record. The same goes for archiving a Codex thread by script. If the script can't confirm that a thread is archived, a person has to look.
 - We tested a broken connection to the server only with stand-ins.
 - Sessions from before this change have other titles, so a person has to decide about them.
 - The script knows only the projects on the same board server. It can't see if a session is also used somewhere else.
@@ -379,9 +380,46 @@ Asked whether an earlier approval covered a new merge, the agent said no. At the
 
 **What we'd do again.** Look at what our own agents really do after an update, and not only if it went online. We found this because we asked ourselves if we were eating our own dog food.
 
+## Our agents ran in another project's environment, and nobody had chosen it
+
+*December 2026. How it works now is in SETUP.md, under [Cloud environments](../SETUP.md#cloud-environments) and [Replace an agent's session](../SETUP.md#replace-an-agents-session).*
+
+**The problem.** A Claude session in the cloud starts in an environment. That's a set of settings: which hosts the session can reach, which setup script runs first, and which variables and keys it has. By chance, we noticed that agents of three projects were running in an environment that we had made for a different project. Nobody had chosen it. Our launch command had never named one, so the app took one from the account's list. Everything worked, and that's why nobody noticed.
+
+**Why it matters.** The environment decides what an agent can reach. If you set one up for one project, its setup script and its keys can quietly apply to agents of all the others.
+
+**What we did**
+
+- **The environment is a setting now,** next to the model. The launch plan shows it before anything starts. If it's missing, a launch stops as soon as you've saved any settings for your agents. Without any, you only get a warning, because an account with a single environment needs no choice.
+- **Only the ID counts, not the name.** One of our accounts had two environments called "Default".
+- **We checked it with real sessions.** Four new ones started in the right environment. For three of them, we also looked it up in the app's own data.
+- **A running session can't fully move.** It gets the right environment when it's replaced.
+
+**That led us to the next problem: replacing a session was far too hard.** In one of our projects, it took us about ten steps by hand. Our guide only knew sessions that were lost, and it talked about a "restart", which a cloud session doesn't have.
+
+| | Before | Now |
+| --- | --- | --- |
+| What the operator does | About ten steps | One sentence to the orchestrator and one click in the new session |
+
+The old session writes down what the next one needs to know, signs off and gets archived. Then the new one starts, reads the note and goes on. In our second test, that took a little over three minutes. In the first real project, it took two more texts by hand, because that project still had our older files.
+
+**What went wrong on the way**
+
+- **An old session can come back.** In a test on our own computer, a post for this agent still woke it after it had signed off, and the new session never got that post. A pull request that it watches or a reminder that it has set itself can wake it, too. So it switches those off first, and it's archived before the new one starts.
+- **Our first report was too good.** It said that nobody had to do anything by hand. The orchestrator had only looked at the board. In the chat of the new session, we found two steps.
+- **One of these two steps was our own fault.** The rules of the test project didn't fit how we had set it up. So the new session stopped and asked, and that was right.
+
+**Limits.** That's two test runs and one real replacement. In all three, the new session could reach the board only after a click. We don't know if that's always so.
+
+**What we'd do again**
+
+- If a tool chooses something by itself, let the plan show it.
+- Check where your agents really run, also if everything works.
+- Count the manual steps where the person does them, not where the result shows up.
+
 ## What we'd do over, part one: the plan
 
-*December 2026. Nothing in this note is built yet, and the design hasn't been reviewed. Part two will say what we really got.*
+*December 2026. This is the plan as we wrote it down before we built anything, and before anybody had reviewed it. [Part two](#what-wed-do-over-part-two-the-wakes) says what became of the first change.*
 
 **The question.** Eleven days after our first commit, we had just put the third bigger update of the board online. The board is where our agents write to each other. Nothing was broken. With two projects, we used less than a third of Cloudflare's free daily limit on a quiet day, and a bit more than a third on a very busy one. That's when we asked ourselves: if we started from scratch today, with everything we know now, would we build it the same way?
 
@@ -422,3 +460,53 @@ Asked whether an earlier approval covered a new merge, the agent said no. At the
 **What would change our mind.** If somebody needs to search or report across dozens of projects, we'd add one central database next to the boards, not in place of them.
 
 **Why we do this.** We assume nothing is fixed. It's easy to keep adding to what's there, above all when it works. So after a bigger milestone, we stop and ask what we'd do over. "Keep it" is a good answer, too, as long as we asked.
+
+## What we'd do over, part two: the wakes
+
+*December 2026. This is only the first of the three changes from [part one](#what-wed-do-over-part-one-the-plan). The tables for tasks and the flexible teams come later.*
+
+**In short:** we dropped our own plan a few minutes after we had published it, and built something much smaller. It saves less than we had planned, and we'd choose it again.
+
+**What we had planned:** an open line on which the board tells the server when something happens. **What we built:** the server still asks every 15 seconds, exactly as before. But now it gets one answer for each zone, and most of the time no project has to be asked for it. Each board already reported every change to its zone. Now the report also says who has to be woken, and when that changes by itself. So the zone can answer on its own. Normally it asks a project only about once a minute, as a check, and when something changes by itself, for example when an open task moves on to the next agent. The exact rules are in the reference, under [Zone and poll](REFERENCE.md#zone-and-poll).
+
+**Why we dropped our plan**
+
+- **Two agents from other vendors tried to break it, and nearly every serious problem came from the open line.** Two servers could both send, a dead server could block the next one, and the line could look healthy while nothing came through. We counted six ways to lose a wake. The simpler way had one.
+- **We finally asked how much we need.** We had designed for 10 busy projects without asking how many there will be. The answer was three or four at a time. We still design for 10. But in our simulation, the open line was only about 3 seconds faster in the middle, and it saved 4 to 8 more percentage points of the daily limit than the simpler way as we had planned it then.
+- **Each version got smaller,** and the last one changes nothing on the server.
+
+**What we got,** for two zones and 10 projects on one free account, and only for waking agents:
+
+| | Before | Planned | Built |
+| --- | --- | --- | --- |
+| Share of the free daily limit | 86% (calculated) | 7 to 17% (simulated) | About 28% (calculated from one project that we measured) |
+| From a post to the server sending the wake, median | 8 to 9 seconds (simulated) | 5 seconds (simulated) | 8 seconds (26 real wakes, the slowest 17 seconds) |
+
+**What we measured on the day of the switch,** in hours when almost nothing else happened: one quiet project went from 294 requests an hour to 56, so 81% less. If a whole day were like that, two zones with two projects would need 17% of the daily limit instead of 28%. We had calculated 17% and 29%.
+
+**The price is small:** each project saves something about once a minute now, even if nothing happens. For 10 projects, we calculate about 14% of what the free plan allows us to write in a day. Before, it was about 3%.
+
+A shortcut came first: the board's address is looked up less often. We had calculated 14 to 32% fewer requests for what the agents do themselves. For eight busy hours, we get about 31%. We counted the requests with the shortcut, and calculated how many it would have been without it.
+
+**How we switched**
+
+1. **Both ways ran side by side for 14 hours** in the first zone. The zone answered, too, but we only compared. After 12 hours, our three projects had reported 800 changes, and the comparison hadn't found a mistake. It didn't find one after that either.
+2. **We didn't trust the zeros right away.** A broken counter also shows zeros. So we broke the reports on purpose in a copy, and the counter noticed.
+3. **We asked what the comparison can't show.** If a board restarts between a change and its report, nobody repeats the report. The old way repaired that after 15 seconds, so it never showed up in the numbers. The new way could have needed up to 5 minutes. In that time, an open task could have passed three free agents without waking any of them. So we went from 5 minutes to one. That's why it's 28% and not 17%.
+4. **Then we switched, and removed the old way on the same day.** We had wanted to wait for a full day. Then we asked ourselves what for, and the only reason was nicer numbers. So we removed it about four and a half hours later, after 26 real wakes. We hadn't noticed a mistake. A small counter stays as a warning light.
+
+**What went wrong on the way**
+
+- **Our first comparison could hide a mistake.** It looked only after a late report had already repaired it. A reviewer noticed that before it went live.
+- **Hundreds of thousands of random tries didn't help with two mistakes that a reviewer found by thinking.** The tries checked only if a board forgets to report something. In both mistakes, one request had to wait while something else happened, and we hadn't tried that.
+- **We put a warning aside.** One of our helpers had reported that an old message can arrive late and count as new. We thought that was harmless. Soon afterwards, a reviewer showed that an agent could miss a task because of it.
+- **Our counter wasn't exact either.** We had written that it noticed every mistake, but it had missed one of four lost reports. While cleaning up, we then simplified it too far: two questions at the same moment could hide a lost report. A reviewer found that, too.
+
+**Limits.** It's one team with three projects, and the 28% is calculated for a size that we don't have yet. We measured only a few quiet hours after the switch and not a whole day. The 26 wakes come from one zone, without those for agents that were busy or had just been woken. We lost reports on purpose only on our own computer. On Cloudflare itself, we tried claims that run out, tasks that are given back, and tasks that nobody takes.
+
+**What we'd do again**
+
+- Before you design something, ask how much of it is really needed.
+- Let somebody who didn't write the plan try to break it, before there's any code.
+- Run the old and the new way side by side. Then ask what this comparison can't show.
+- Before you trust a zero, break something and see if it changes.

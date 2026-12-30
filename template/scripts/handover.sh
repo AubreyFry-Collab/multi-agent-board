@@ -36,8 +36,20 @@ fi
 # Make a one-file commit without changing HEAD, the index or working files.
 blob=$(git hash-object -w --stdin < "$file")
 tree=$(printf '100644 blob %s\tHANDOVER.md\n' "$blob" | git mktree)
-commit=$(git commit-tree "$tree" "${parents[@]}" -m 'Update handover' 2>/dev/null) ||
-  fail 'Could not commit the handover. Check the project Git identity.'
-git push -q --no-follow-tags origin "$commit:$ref" 2>/dev/null ||
+# Unlike git commit, commit-tree doesn't sign by itself if the project's Git is set up for it.
+sign=()
+signs=$(git config --type=bool --get commit.gpgsign 2>/dev/null) || [[ $? == 1 ]] ||
+  fail 'commit.gpgsign has an invalid value in this checkout. Nothing pushed.'
+[[ $signs != true ]] || sign=(-S)
+commit=$(git commit-tree "${sign[@]}" "$tree" "${parents[@]}" -m 'Update handover' 2>/dev/null) ||
+  fail "Could not commit the handover. Check the project Git identity${sign:+ and the signing key}. Nothing pushed."
+if ! answer=$(LC_ALL=C git push -q --no-follow-tags origin "$commit:$ref" 2>&1); then
+  # Only this one reason is named. Everything else could show private details.
+  if [[ $answer == *'must have verified signatures'* ]]; then
+    todo='Set up commit signing in this checkout (commit.gpgsign), then run this again.'
+    (( ! ${#sign[@]} )) || todo="This one was signed, so GitHub may not know the key or its email address."
+    fail "GitHub accepts only commits with a verified signature on handover/$1. $todo Nothing pushed. Never force push."
+  fi
   fail 'Handover push refused or unconfirmed. Check the remote branch. Never force push. Tell the operator once and continue.'
+fi
 printf 'Updated handover/%s (HANDOVER.md).\n' "$1"

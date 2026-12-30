@@ -39,7 +39,7 @@ const codes = new Set([
   "board_read_failed", "board_unreachable", "board_poll_failed", "invalid_response", "invalid_wake",
   "wake_failed", "webhook_failed", "poll_failure_limit",
   "cursor_id_mismatch", "cursor_auth_blocked", "cursor_pin_terminal", "session_id_changed",
-  "wake_budget_held", "wake_spaced", "poller_inactive", "unknown_error",
+  "wake_budget_held", "wake_spaced", "poller_inactive", "codex_login_rejected", "unknown_error",
 ]);
 
 // Never serialize a caught exception, URL, CLI transcript or response body.
@@ -288,10 +288,10 @@ export function createPoller({
     return dryRun ? [] : [...warnings.values()];
   }
 
-  async function notify(target, kind, attempts) {
+  async function notify(target, kind, attempts, code) {
     const { agent_id, project_id } = target;
     try {
-      const result = await webhook({ ...target, kind }, options);
+      const result = await webhook({ ...target, kind, code }, options);
       if (result !== "sent") log("alert_unavailable", agent_id, attempts, { project_id });
     } catch (error) {
       log("alert_failed", agent_id, attempts, { ...failure(error, "webhook_failed"), project_id });
@@ -331,7 +331,7 @@ export function createPoller({
     const { agent_id, project_id } = target;
     log("gave_up", agent_id, entry.attempts, { project_id });
     if (target.kind === "escalation" && !held) return;
-    await notify(target, "undeliverable", entry.attempts);
+    await notify(target, "undeliverable", entry.attempts, entry.code);
   }
 
   async function rejectMismatch(group, pin) {
@@ -515,6 +515,9 @@ export function createPoller({
     const { target, attempt, cursor } = delivery;
     const { agent_id: agent, project_id } = target;
     const finished = now();
+    // An ordinary failure, but the alert names the reason.
+    const code = outcome === "login_rejected" ? "codex_login_rejected" : undefined;
+    if (code) [outcome, detail] = ["failed", { code }];
     const deferred = outcome === "busy" || outcome === "rate_limited";
     if (deferred) state.rates[budget] = recent;
     else state.rates[budget][recent.length] = finished;
@@ -522,6 +525,7 @@ export function createPoller({
     if (result?.authFailed) authBlocks.set(project_id, cursor.pin);
     for (const [t, entry] of entries) {
       if (state[key(t)] !== entry) continue;
+      if (attempted.has(t)) entry.code = code;
       if (deferred) {
         if (attempted.has(t)) deferWake(t, entry, result ?? { outcome }, finished);
         continue;

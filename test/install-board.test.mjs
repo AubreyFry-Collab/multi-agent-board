@@ -89,6 +89,40 @@ test("new project previews without writing, installs exact templates and never c
   assert.equal(git("rev-parse", "HEAD"), head);
 });
 
+test("an address kept in the environment survives updates and never enters the installed files", t => {
+  for (const mode of ["onboard", "marker", "convert"]) {
+    const { env, read, put, commit, ok, run } = project(t);
+    const flag = "--board-url-from-env";
+    const marker = "from the environment";
+    if (mode === "marker") env.BOARD_URL = marker;
+    if (mode === "convert") {
+      ok("--onboard", "--apply");
+      commit();
+      const original = read("BOARD.md");
+      put("BOARD.md", original + "Local addition\n");
+      commit();
+      assert.match(run(flag, "--apply").stderr, /BOARD.md was changed/);
+      put("BOARD.md", original);
+      commit();
+      ok(flag, "--apply");
+    } else {
+      ok("--onboard", "--apply", ...mode === "marker" ? [] : [flag]);
+    }
+    assert.equal(read("BOARD.md"), fill(template("BOARD.md")).replace(coordinates.BOARD_URL, marker));
+    for (const file of [...owned, manifest]) assert.ok(!read(file).includes(coordinates.BOARD_URL));
+    commit();
+    delete env.BOARD_URL;
+    assert.equal(ok("--apply", "--paths"), "");
+    env.BOARD_URL = coordinates.BOARD_URL + ":8443";
+    assert.equal(ok("--paths"), "");
+  }
+  const { env, run } = project(t);
+  for (const bad of ["from the environment ", "From the environment", "from environment"]) {
+    env.BOARD_URL = bad;
+    assert.match(run("--onboard").stderr, /HTTPS board origin/);
+  }
+});
+
 test("an existing repository keeps CLAUDE.md absent and the pointer precedes a long rulebook", t => {
   const { cwd, put, read, commit, ok } = project(t);
   const rules = "A project rule\n".repeat(3500);
@@ -222,6 +256,25 @@ test("existing rules, same-event hooks, unrelated settings and visible siblings 
   commit();
   assert.equal(ok("--apply", "--paths"), "");
   assert.equal(git("status", "--porcelain"), "");
+});
+
+test("new hook groups follow local indentation and line endings without reprinting project settings", t => {
+  for (const [step, nl] of [["    ", "\n"], ["\t", "\r\n"]]) {
+    const { put, read, commit, ok } = project(t);
+    const local = { hooks: [{ type: "command", command: "local setup" }] };
+    const format = data => JSON.stringify(data, null, step).replaceAll("\n", nl) + nl;
+    const original = { limit: 1, hooks: { SessionStart: [local], Stop: [] } };
+    const originalText = data => format(data).replace('"limit": 1', '"limit": 1.000');
+    put(settings, originalText(original));
+    commit();
+    ok("--onboard", "--apply");
+    const required = JSON.parse(template(settings)).hooks;
+    original.hooks.SessionStart.push(...required.SessionStart);
+    original.hooks.UserPromptSubmit = required.UserPromptSubmit;
+    assert.equal(read(settings), originalText(original));
+    commit();
+    assert.equal(ok("--paths"), "");
+  }
 });
 
 test("hook insertion preserves unrelated JSON text, nested keys and numeric precision", t => {

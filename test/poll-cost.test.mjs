@@ -45,7 +45,8 @@ async function harness(after, { dir, windowSeconds = 3600 } = {}) {
   }
 
   async function poll(ids, options) {
-    const result = await measure(ids, () => request("poller", "/api/poll"), options);
+    // What it costs if every board has to be asked.
+    const result = await measure(ids, () => call("poll", { ask: true }), options);
     assert.deepEqual(result.data.failed_projects, []);
     assert.equal(result.data.polled_projects, options?.active ?? ids.length);
     if (!options?.cold) assert.equal(result.written, 0, "polling must be read-only");
@@ -57,7 +58,7 @@ async function harness(after, { dir, windowSeconds = 3600 } = {}) {
 
 function assertIdle({ data, read }) {
   assert.deepEqual([data.targeted, data.open_grab_offers, data.escalations], [[], [], []]);
-  assert.ok(read <= 22, `idle poll read ${read} rows`);
+  assert.ok(read <= 25, `idle poll read ${read} rows`);
 }
 
 test("idle polling and empty agent reads stay flat through 10,000 posts and a Worker restart", async t => {
@@ -75,7 +76,8 @@ test("idle polling and empty agent reads stay flat through 10,000 posts and a Wo
   async function sample(size) {
     const idle = await poll([id]);
     assertIdle(idle);
-    assert.equal(rows(idle.registry), 1);
+    // The project, and once more after the board's answer, because something may have changed meanwhile.
+    assert.equal(rows(idle.registry), 2);
     // From the second read on, the Worker knows where the board is and asks the registry for nothing.
     await request("claude1", p + "/posts");
     const read = await measure([id], () => request("claude1", p + "/posts"));
@@ -90,9 +92,9 @@ test("idle polling and empty agent reads stay flat through 10,000 posts and a Wo
     assert.equal((await heartbeat("busy")).status, "busy");
     const wake = await measure([id], () => heartbeat("idle"));
     assert.equal(wake.data.status, "idle");
-    // The agent, the count of changes, and the report in the registry.
+    // The agent, the count of changes, and the report in the registry. The report also has the answer to the poll.
     assert.equal(wake.written, 3);
-    assert.ok(wake.read <= size / 10 + 60, `heartbeat read ${wake.read} rows`);
+    assert.ok(wake.read <= size / 10 + 75, `heartbeat read ${wake.read} rows`);
     t.diagnostic(`${size} posts: poll ${idle.read}, board_read ${read.read}, heartbeat to idle ${wake.read}`);
     return { idle: idle.read, read: read.read, heartbeat: wake.read };
   }
@@ -134,7 +136,8 @@ test("the poll uses bounded index searches for both statuses, newest directed po
     for (const { plan } of matches) assert.match(plan.join("\n"), search, pattern);
   }
   check("status = 'open'", 3, /SEARCH posts USING INDEX by_status \(to=\? AND status=\?\)/);
-  check("status = 'claimed'", 3, /SEARCH posts USING INDEX by_status .*lease_expires_at<\?/);
+  check("status = 'claimed' AND lease_expires_at <= ?", 3, /SEARCH posts USING INDEX by_status .*lease_expires_at<\?/);
+  check("MIN(lease_expires_at)", 1, /SEARCH posts USING COVERING INDEX by_status .*lease_expires_at>\?/);
   // Newest post, oldest quiet one and cursor for each seat, however many posts there are.
   check("MAX(p.id)", 4 * seats.length + 1, /SEARCH p USING COVERING INDEX by_wake \(to=\? AND wake=\? AND id>\?\)/);
   check("FROM offers", 4, /SEARCH offers USING INDEX .*post_id/);
@@ -161,7 +164,7 @@ test("quiet posts and announcements that everyone has read cost a poll nothing, 
   assert.ok(due.read <= waiting.read + 2 * seats.length, `with a quiet post that wakes, a poll read ${due.read} rows`);
   // The author's last post is looked for in a fixed number of posts, however many others have posted.
   const send = await measure(["quiet"], () => post("cursor", "codex", false));
-  assert.ok(send.read <= 85, `a post read ${send.read} rows`);
+  assert.ok(send.read <= 100, `a post read ${send.read} rows`);
   // The post with its three indexes and the sequence, then the author, the count of changes and the report.
   assert.equal(send.written, 8);
 
@@ -194,7 +197,7 @@ test("busy polling excludes a live claim and restores the offer in post order wh
   assert.deepEqual(busy.data.targeted.map(w => w.agent_id), ["claude1", "cos", "cursor"]);
   assert.deepEqual(busy.data.open_grab_offers.map(w => w.post_id), open);
   assert.deepEqual(busy.data.escalations, []);
-  assert.ok(busy.read <= 57, `busy poll read ${busy.read} rows`);
+  assert.ok(busy.read <= 60, `busy poll read ${busy.read} rows`);
 
   const later = await post("any");
   await call("elapse", { id: "busy", ms: 601000 });
@@ -244,7 +247,7 @@ test("each active board adds one bounded poll and an archived project costs only
   assertIdle(first);
   await create("second", 10000);
   const two = await poll(["first", "second"]);
-  assert.equal(rows(two.registry), 2);
+  assert.equal(rows(two.registry), 4);
   assert.equal(rows(two.boards.first), rows(first.boards.first));
   assert.equal(rows(two.boards.second), rows(first.boards.first));
   const p = await create("archived", 1000);
@@ -253,9 +256,23 @@ test("each active board adds one bounded poll and an archived project costs only
   const three = await poll(["first", "second", "archived"], { active: 2 });
   assert.deepEqual(three.data, two.data);
   assert.deepEqual(three.boards.archived, []);
-  assert.equal(rows(three.registry), 3);
+  assert.equal(rows(three.registry), 5);
   assert.equal(three.read, two.read + 1);
   t.diagnostic(`two active: ${two.read}, plus archived: ${three.read}`);
+});
+
+test("a poll that answers with what the zone has kept reads one row for each project and asks no board", async t => {
+  const { request, create, call, measure } = await harness(fn => t.after(fn));
+  const ids = ["small", "large", "busy"];
+  for (const [id, count] of [["small", 100], ["large", 10000], ["busy", 1000]]) await create(id, count);
+  for (let i = 0; i < 20; i++) await request("codex", projects + "/busy/posts", { to: "any", body: "work " + i }, 201);
+  await request("codex", projects + "/busy/posts", { to: "claude1", body: "work" }, 201);
+  const asked = await measure(ids, () => call("poll", { ask: true }));
+  const kept = await measure(ids, () => call("poll", {}));
+  assert.deepEqual(kept.data, asked.data);
+  assert.deepEqual([kept.data.open_grab_offers.length, kept.data.targeted.length], [20, 1]);
+  assert.deepEqual([kept.read, kept.written, Object.values(kept.boards).flat()], [3, 0, []]);
+  t.diagnostic(`three projects: ${asked.read} rows if every board is asked, ${kept.read} if none is`);
 });
 
 test("injected overlapping slots prefer the earliest start, then the earliest end, regardless of agent order", async t => {
@@ -280,7 +297,7 @@ test("poll feeds and all offers match the original queries after every step of t
     const result = await call("replay", { id: "random-" + seed, seed, seats });
     if (result.actual) assert.deepEqual(result.actual, result.expected, `seed ${seed} step ${result.step}`);
     assert.equal(result.steps, 400);
-    for (const kind of ["targeted", "open_grab_offers", "escalations"]) {
+    for (const kind of ["targeted", "open_grab_offers", "escalations", "kept"]) {
       assert.ok(result[kind] > 50, `seed ${seed} only reached ${kind} on ${result[kind]} steps`);
     }
     t.diagnostic(`seed ${seed}: ${result.quiet} wakes by a quiet post`);

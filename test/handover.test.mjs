@@ -81,3 +81,65 @@ test("handover rejects invalid inputs, unrelated branch contents and refused pus
   assert.equal(git("ls-remote", "origin", "refs/heads/handover/claude2"), "");
   assert.deepEqual(state(), before);
 });
+
+// A stand-in for GnuPG that signs everything.
+const SIGNER = `#!/bin/sh
+cat >/dev/null
+echo "[GNUPG:] SIG_CREATED D 1 8 00 1 X" >&2
+printf '%s\\n' '-----BEGIN PGP SIGNATURE-----' '' 'made up' '-----END PGP SIGNATURE-----'
+`;
+
+test("handover signs if the project's Git is set up for it, and names the reason if GitHub wants a signature", t => {
+  const { project, remote, git, run, state } = fixture(t);
+  // As GitHub does it: the first push of a branch passes, and later ones need a signature.
+  writeFileSync(join(remote, "hooks/pre-receive"), `#!/bin/sh
+while read -r old new ref; do
+  case $old in *[1-9a-f]*) ;; *) continue ;; esac
+  git cat-file commit "$new" | grep -q '^gpgsig ' && continue
+  echo "error: GH006: Protected branch update failed for $ref." >&2
+  echo "error: private detail. Commits must have verified signatures." >&2
+  exit 1
+done
+`, { mode: 0o700 });
+  const before = state(), tip = () => git("ls-remote", "origin", "refs/heads/handover/claude1").split("\t")[0];
+  assert.equal(run("claude1").status, 0);
+  const first = tip();
+  const refused = run("claude1");
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /only commits with a verified signature on handover\/claude1\. Set up commit signing.*commit\.gpgsign.*Nothing pushed.*Never force push/);
+  assert.doesNotMatch(refused.stdout + refused.stderr, /private detail|GH006|invented note/);
+  assert.equal(tip(), first);
+
+  const signer = join(project, "../signer");
+  writeFileSync(signer, SIGNER, { mode: 0o700 });
+  git("config", "gpg.program", signer);
+  // Git's own ways to write "yes" and "no".
+  git("config", "commit.gpgsign", "no");
+  assert.equal(run("claude1").status, 1);
+  git("config", "commit.gpgsign", "on");
+  assert.equal(run("claude1").stdout, "Updated handover/claude1 (HANDOVER.md).\n");
+  git("fetch", "-q", "origin", "refs/heads/handover/claude1");
+  assert.match(git("cat-file", "commit", "FETCH_HEAD"), new RegExp(`^parent ${first}$[^]*^gpgsig `, "m"));
+
+  // A typo in this setting must not switch signing off in silence.
+  const signed = tip();
+  git("config", "commit.gpgsign", "ture");
+  assert.match(run("claude1").stderr, /commit\.gpgsign has an invalid value.*Nothing pushed/);
+  git("config", "commit.gpgsign", "on");
+  assert.equal(tip(), signed);
+
+  // Without a usable key, it says so and pushes nothing unsigned.
+  writeFileSync(signer, "#!/bin/sh\necho private key trouble >&2\nexit 2\n");
+  const broken = run("claude1");
+  assert.equal(broken.status, 1);
+  assert.match(broken.stderr, /Check the project Git identity and the signing key\. Nothing pushed\./);
+  assert.doesNotMatch(broken.stderr, /trouble/);
+  assert.equal(tip(), signed);
+
+  // GitHub also refuses a signature that it can't verify. Setting up signing again wouldn't help then.
+  writeFileSync(signer, SIGNER);
+  writeFileSync(join(remote, "hooks/pre-receive"), "#!/bin/sh\necho 'error: Commits must have verified signatures.' >&2\nexit 1\n", { mode: 0o700 });
+  assert.match(run("claude1").stderr, /This one was signed, so GitHub may not know the key/);
+  assert.equal(tip(), signed);
+  assert.deepEqual(state(), before);
+});

@@ -177,6 +177,31 @@ describe("short reads and opening one post", () => {
     assert.ok(!await h.woken(project_id, "claude1"));
   });
 
+  // The wake text and the guide let an agent simply repeat a refused read. That's only right if none of its
+  // posts count as read.
+  test("a read that the board refuses moves no cursor, whatever the reason", async () => {
+    const p = await h.create("refused");
+    await h.register(p, "claude1");
+    const { id } = await h.send("codex", p, "claude1", "Not read yet");
+    for (const query of ["?limit=0", "?limit=101", "?limit=many", "?limit=1.5", "?max_bytes=1", "?ack=yes", "?ack_through=0",
+      `?ack_through=${id}&limit=101`, `?ack_through=${id}&unknown=1`, "?since_seq=-1", "?limit=5&limit=6", "?post_ids=", `?post_id=${id}&since_seq=0`, `?post_id=${id}&ack_through=${id}`]) {
+      assert.match((await h.read("claude1", p, query, 400)).error, /^invalid_(query|arguments)$/, query);
+    }
+    for (const args of [{ limit: "50" }, { limit: 101 }, { ack: "true" }, { ack_through: String(id) }, { ack_through: id, since_seq: "0" }, { unknown: true }]) {
+      const result = await h.mcpRead("claude1", { project_id: "refused", ...args });
+      assert.deepEqual([result.isError, result.structuredContent], [true, { error: "invalid_arguments" }], JSON.stringify(args));
+    }
+    assert.equal((await h.mcpRead("claude1", {})).structuredContent.error, "invalid_arguments");
+    // Another project, a missing post, a wrong key and a wrong method.
+    await h.read("claude1", projects + "/unknown", "", 404);
+    await h.read("claude1", p, "?post_id=" + (id + 1), 404);
+    await h.read("nobody", p, "", 401);
+    await request("claude1", p + "/posts", undefined, 405, "PUT");
+    assert.equal(await h.cursor(p, "claude1"), 0);
+    const page = await h.read("claude1", p);
+    assert.deepEqual([ids(page.posts), page.last_read_seq], [[id], id]);
+  });
+
   test("the current position minus 100 is never after the start of the last page", async () => {
     const p = await h.create("fallback");
     await h.register(p, "claude1");

@@ -1,4 +1,8 @@
-"""Plan or apply a board release in the current project. No network or Git writes."""
+"""Plan or apply a board release in the current project. Manage BOARD.md,
+.claude/rules/board.md, scripts/board.sh, scripts/after-summary.py,
+scripts/handover.sh and .board/manifest.json. Add a pointer in AGENTS.md,
+two hooks in .claude/settings.json and necessary .gitignore exceptions.
+Create missing BRAIN.md and, if provided, ACCOUNTS.md. No network or Git writes."""
 import argparse
 import base64
 import difflib
@@ -15,6 +19,7 @@ from urllib.parse import urlsplit
 
 HERE = Path(__file__).resolve().parent
 TEMPLATE = HERE.parent / "template"
+ENV_URL = "from the environment"
 MANIFEST = ".board/manifest.json"
 SETTINGS = ".claude/settings.json"
 OWNED = ("BOARD.md", ".claude/rules/board.md", "scripts/board.sh",
@@ -92,6 +97,8 @@ def coordinates(board, onboard):
                          ("REPO_FULL_NAME", r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+")):
         if not re.fullmatch(pattern, values[key]):
             raise ValueError(f"BOARD.md: invalid {key}")
+    if values["BOARD_URL"] == ENV_URL:
+        return values
     url = urlsplit(values["BOARD_URL"])
     if (url.scheme != "https" or not url.hostname or url.username is not None
             or values["BOARD_URL"] != "https://" + url.netloc or " " in url.netloc):
@@ -126,17 +133,21 @@ def changed(name, old, new):
     raise ValueError(f"{name} was changed or is not a known board file. Compare with the release locally.")
 
 
-def managed(files, onboard):
+def managed(files, onboard, url_from_env):
     values = coordinates(files["BOARD.md"], onboard)
     release = {name: lf((TEMPLATE / name).read_bytes()) for name in OWNED}
     version = checksum(json.dumps({k: checksum(v) for k, v in release.items()}, sort_keys=True).encode())
     template = release["BOARD.md"].decode()
     if set(re.findall(r"{{(\w+)}}", template)) != set(KEYS):
         raise ValueError("Invalid BOARD.md template")
-    rendered = re.sub(r"{{(\w+)}}", lambda m: values[m[1]], template)
-    if "{{" in rendered:
-        raise ValueError("Unfilled BOARD.md placeholder")
-    release["BOARD.md"] = rendered.encode()
+
+    def render(coords):
+        rendered = re.sub(r"{{(\w+)}}", lambda m: coords[m[1]], template)
+        if "{{" in rendered:
+            raise ValueError("Unfilled BOARD.md placeholder")
+        return rendered.encode()
+
+    release["BOARD.md"] = render(values)
     previous = files[MANIFEST]
     legacy = json.loads((HERE / "legacy-templates.json").read_bytes())
     if previous is not None:
@@ -164,6 +175,9 @@ def managed(files, onboard):
             elif lf(old) != new and checksum(old) not in legacy.get(name, {}):
                 if name != "BOARD.md" or not legacy_board(old, values, legacy[name]):
                     changed(name, old, new)
+    # Check the original coordinates first, including on pre-manifest installations.
+    if url_from_env:
+        release["BOARD.md"] = render({**values, "BOARD_URL": ENV_URL})
     state = {"version": version, "sha256": {k: checksum(v) for k, v in release.items()}}
     release[MANIFEST] = (json.dumps(state, indent=2) + "\n").encode()
     return release
@@ -231,9 +245,17 @@ def insert(text, path, key, value):
             _, i = decoder.raw_decode(text, i)
             i = skip(skip(i) + 1)  # comma
     container, end = decoder.raw_decode(text, start)
-    addition = (json.dumps(key) + ": " if key else "") + json.dumps(value)
+    # Match the file's first indentation step and line endings. Keep all
+    # existing bytes, including whitespace before the closing bracket.
+    newline = "\r\n" if "\r\n" in text else "\n"
+    indent = re.search(r"\n([ \t]+)\S", text)
+    step = indent[1] if indent else "  "
+    base = re.match(r"[ \t]*", text[text.rfind("\n", 0, start) + 1:])[0]
+    prefix = newline + base + step
+    addition = (json.dumps(key) + ": " if key else "") + json.dumps(value, indent=step)
     at = len(text[:end - 1].rstrip())
-    return text[:at] + (", " if container else "") + addition + text[at:]
+    closing = "" if "\n" in text[at:end] else newline + base
+    return text[:at] + ("," if container else "") + prefix + addition.replace("\n", prefix) + closing + text[at:]
 
 
 def append(old, lines):
@@ -406,6 +428,8 @@ def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--apply", action="store_true", help="write a complete plan in a clean checkout")
     cli.add_argument("--onboard", action="store_true", help="get the six coordinates from the environment")
+    cli.add_argument("--board-url-from-env", action="store_true",
+                     help="store a marker instead of the board address (use for every public repository)")
     cli.add_argument("--paths", action="store_true", help="print only changed paths on stdout for the launcher")
     args = cli.parse_args()
     if not os.path.lexists(".git") or git("rev-parse", "--show-prefix").strip():
@@ -419,7 +443,7 @@ def main():
         if item[:1] != b"H":
             raise ValueError("A target is outside the checkout or hidden from Git status")
     files = {name: read(name) for name in names}
-    desired = managed(files, args.onboard)
+    desired = managed(files, args.onboard, args.board_url_from_env)
     # Only the new repository's first template commit supplies CLAUDE.md.
     # Adding one to an existing repository can shadow its AGENTS.md.
     for name in ("CLAUDE.md", "AGENTS.md"):

@@ -19,6 +19,9 @@ connector. Supply `TOKEN_ADMIN` to the bootstrap script through your secret stor
    under "Start a new project" in that repository's `SETUP.md`. Leave out the
    spawn flags, because the agents need the goal from step 3. The script creates a private repository from
    these files, installs the board files, registers the project and pushes the configuration.
+   If the project may become public, use a release without private starter files
+   and pass `--board-url-from-env` from the start. Set `BOARD_URL` in each REST
+   agent's trusted environment.
 3. In the new repository, verify the six coordinates in [BOARD.md](BOARD.md),
    fill in the goal and success criteria in [BRAIN.md](BRAIN.md), and replace
    `README.md` with documentation for the new project. Push both, then start the

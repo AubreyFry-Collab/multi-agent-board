@@ -984,6 +984,9 @@ const EXAMPLE_CONFIG = {
   ],
   default_identity: { name: "Default Name", email: "default@example.invalid" },
 };
+// Without any saved settings, a missing environment is only a warning.
+const withoutWarning = text => text.replace(/^Warning: No cloud environment is set for claude[12], .*\n/gm, "");
+const claudeSettings = environment => `--settings {"remote":{"defaultEnvironmentId":"${environment}"}}`;
 
 // The fetch mock serves only the board. The Git and gh stubs log their arguments.
 function swarmFixture(t, { repo = "example/sample", config, gh = true, admin = true } = {}) {
@@ -1302,6 +1305,16 @@ test("--existing-repo installs the board, puts a pointer first and leaves other 
   }
 });
 
+test("--board-url-from-env keeps the real registration address out of new and existing project files", t => {
+  for (const mode of [[], ["--existing-repo"]]) {
+    const { env, args, run, events, read, filled } = swarmFixture(t);
+    run("swarm-start", ...args, ...mode, "--board-url-from-env");
+    assert.ok(events().includes("register"));
+    assert.equal(read("projects/sample/BOARD.md"), filled().replace(env.BOARD_URL, "from the environment"));
+    assert.ok(!read("projects/sample/.board/manifest.json").includes(env.BOARD_URL));
+  }
+});
+
 test("--existing-repo adds missing account rules but no workflow from the private template", t => {
   for (const present of [false, true]) {
     const { dir, checkout, events, run, read, args } = swarmFixture(t, { config: EXAMPLE_CONFIG });
@@ -1579,25 +1592,26 @@ test("a launch that waited while the project's launch records were cleared start
 
 test("swarm-start passes no launch options by default, uses saved ones, and lets the command line win", t => {
   const seat_defaults = {
-    claude1: { model: "saved-one", effort: "high", permission_mode: "auto" },
-    claude2: { permission_mode: "acceptEdits" },
+    claude1: { model: "saved-one", effort: "high", permission_mode: "auto", environment: "env_example1" },
+    claude2: { permission_mode: "acceptEdits", environment: "env_example2" },
     codex: { model: "saved-codex", effort: "medium" },
     cursor: { model: "saved-cursor", params: [{ id: "effort", value: "high" }] },
   };
   const options = [
-    "--claude-model", "typed-claude", "--claude-effort", "low", "--env", "typed-env", "--model", "typed-codex",
+    "--claude-model", "typed-claude", "--claude-effort", "low", "--claude2-environment", "env_typed2", "--env", "typed-env", "--model", "typed-codex",
     "--cursor-model", "typed-cursor", "--cursor-param", "fast=true",
   ];
   const cases = [
     { saved: {}, typed: [], expected: ["claude first ", "claude second ", "codex --cloud --no-alt-screen --env zone-env", "codex effort=", undefined] },
     { saved: { seat_defaults }, typed: [], expected: [
-      "claude first --model saved-one --effort high --permission-mode auto", "claude second --permission-mode acceptEdits",
+      "claude first --model saved-one --effort high --permission-mode auto " + claudeSettings("env_example1"),
+      "claude second --permission-mode acceptEdits " + claudeSettings("env_example2"),
       "codex --cloud --no-alt-screen --env zone-env --model saved-codex", "codex effort=--effort medium",
       { id: "saved-cursor", params: [{ id: "effort", value: "high" }] },
     ] },
     { saved: { seat_defaults }, typed: options, expected: [
-      "claude first --model typed-claude --effort low --permission-mode auto",
-      "claude second --model typed-claude --effort low --permission-mode acceptEdits",
+      "claude first --model typed-claude --effort low --permission-mode auto " + claudeSettings("env_example1"),
+      "claude second --model typed-claude --effort low --permission-mode acceptEdits " + claudeSettings("env_typed2"),
       "codex --cloud --no-alt-screen --env typed-env --model typed-codex", "codex effort=--effort medium",
       { id: "typed-cursor", params: [{ id: "fast", value: "true" }] },
     ] },
@@ -1628,6 +1642,49 @@ test("swarm-start passes no launch options by default, uses saved ones, and lets
     launched.push(JSON.parse(launched.pop()).model);
     assert.deepEqual(launched, expected);
   }
+});
+
+test("a Claude session starts in a chosen environment, and a launch with saved settings needs one", t => {
+  const { dir, stub, invoke, read } = fixture(t);
+  stub("claude", `
+    printf '%s\\n' "$@" >> "$EVENTS"
+    if [[ $1 != -p ]]; then printf 'Created cloud session\\nView: mock:/code/session_mock123\\n'; fi
+  `);
+  const start = environment => invoke("spawn-claude", "--repo", dir, "--account", "1", "--prompt", "begin work", "--environment", environment);
+  for (const wrong of ["", "env_", "Default", "env_a b", 'env_a"}', "env_a-b", "--help", "xenv_a", "env_" + "a".repeat(101)]) {
+    assert.equal(start(wrong).status, 2, wrong);
+  }
+  assert.equal(existsSync(join(dir, "events")), false);
+  for (const id of ["env_Example1", "ccpool_Example1"]) {
+    assert.equal(start(id).status, 0);
+    // Only the new session gets it. The value is one word of valid JSON, after which the prompt follows.
+    const [option, value, next] = read("events").split("\n");
+    assert.deepEqual([option, JSON.parse(value), next], ["--settings", { remote: { defaultEnvironmentId: id } }, "--cloud"]);
+    assert.equal(read("events").split("\n").filter(line => line === "--settings").length, 1);
+    rmSync(join(dir, "events"));
+  }
+
+  const missing = /No cloud environment is set for claude2, so Claude takes one from the account's list\. Put its ID into seat_defaults\.claude2\.environment/;
+  for (const [saved, more, status, error] of [
+    [{ claude1: { environment: "env_example1" } }, [], 1, missing],
+    [{ codex: { effort: "high" } }, ["--claude1-environment", "env_example1"], 1, missing],
+    [{ claude2: { environment: "not an ID" } }, [], 1, /Invalid private config file/],
+    [{ claude2: { environment: "Default" } }, [], 1, /Invalid launch options for claude2/],
+    [undefined, ["--claude2-environment", "env"], 1, /Invalid launch options for claude2/],
+  ]) {
+    const f = swarmFixture(t, { config: { ...EXAMPLE_CONFIG, seat_defaults: saved } });
+    const child = f.invoke("swarm-start", ...f.args, "--spawn-claude", "2", ...(more[0] === "--claude1-environment" ? ["--spawn-claude", "1"] : []), ...more);
+    assert.equal(child.status, status);
+    assert.match(child.stderr, error);
+    assert.deepEqual(f.events(), []);
+  }
+  const f = swarmFixture(t);
+  const other = f.invoke("swarm-start", ...f.args, "--spawn-claude", "1", "--claude2-environment", "env_example2");
+  assert.deepEqual([other.status, other.stderr], [1, "The --claude2-environment option needs --spawn-claude 2\n"]);
+  // Without any saved settings, it's only a warning.
+  f.stub("claude", "exit 1");
+  assert.match(f.invoke("swarm-start", ...f.args, "--spawn-claude", "2").stderr, new RegExp("^Warning: " + missing.source, "m"));
+  assert.ok(f.events().length > 0);
 });
 
 test("the Cursor launcher drops every GitHub token variable", t => {
@@ -1838,7 +1895,7 @@ test("swarm-start names every missing requirement before any side effect", t => 
     for (const name of c.remove ?? []) rmSync(join(env.PATH, name));
     const child = invoke("swarm-start", ...args, ...c.args);
     assert.equal(child.status, 1);
-    assert.equal(child.stderr, `Missing requirements: ${c.missing.join(", ")}\n`);
+    assert.equal(withoutWarning(child.stderr), `Missing requirements: ${c.missing.join(", ")}\n`);
     assert.deepEqual(events(), []);
     assert.deepEqual(readdirSync(join(dir, "projects")), []);
   }
@@ -1875,7 +1932,7 @@ test("--seats-only launches the requested seats from an existing checkout withou
   const child = invoke("swarm-start", ...args, "--seats-only", "--spawn-claude", "1", "--spawn-claude", "2", "--spawn-codex");
   assert.equal(child.status, 0, child.stderr);
   assert.equal(child.stdout, `session_first\nsession_second\n${env.THREAD}\n`);
-  assert.equal(child.stderr, [
+  assert.equal(withoutWarning(child.stderr), [
     "Seats:", "  claude1: launched (session_first)", "  claude2: launched (session_second)",
     `  codex: launched (${env.THREAD})`, "  cursor: not requested",
     "  cos: still needs registering (TOKEN_COS is not set)", "",
@@ -1909,12 +1966,34 @@ test("--seats-only clones a missing checkout with GH_TOKEN, hides every token fr
   assert.deepEqual(events().slice(1), ["git config --get-all remote.origin.url", "claude first", "codex"]);
 });
 
+test("registration retry instructions preserve --board-url-from-env", t => {
+  const { args, env, invoke } = swarmFixture(t);
+  env.FAIL_REGISTER = "1";
+  const failure = invoke("swarm-start", ...args, "--board-url-from-env");
+  assert.equal(failure.status, 1);
+  assert.match(failure.stderr, /finish with --existing-repo --board-url-from-env and another --directory/);
+});
+
+test("--seats-only honors the environment marker and rejects ambiguous board addresses", t => {
+  const { args, board, invoke, place } = swarmFixture(t, { admin: false });
+  place(board({ BOARD_URL: "from the environment" }));
+  const check = invoke("swarm-start", ...args, "--seats-only", "--check");
+  assert.equal(check.status, 0, check.stderr);
+  // A launch command from before the version number wants this line to be only "running=false", so it refuses.
+  assert.equal(check.stdout, "plan=2 running=false\n");
+  const duplicate = swarmFixture(t, { admin: false });
+  duplicate.place(duplicate.board() + "BOARD_URL=from the environment\n");
+  assert.match(duplicate.invoke("swarm-start", ...duplicate.args, "--seats-only", "--check").stderr, /repeats BOARD_URL/);
+});
+
 test("--seats-only refuses a different origin and unconfigured or mismatched boards before launching", t => {
   const cases = [
     { origin: "https://github.com/other/sample.git", error: /origin/ },
     { origin: "https://github.com/example/sample.git\nhttps://github.com/other/sample.git", error: /origin/ },
     { board: { PROJECT_NAME: "{{PROJECT_NAME}}" }, error: /placeholder \{\{PROJECT_NAME\}\}/ },
     { board: { BOARD_URL: "https://other.invalid" }, error: /different BOARD_URL/ },
+    { board: { BOARD_URL: "from the environment " }, error: /different BOARD_URL/ },
+    { board: { BOARD_URL: "from the environment", TRUST_ZONE: "zone-b" }, error: /different TRUST_ZONE/ },
     { board: { TRUST_ZONE: "zone-b" }, error: /different TRUST_ZONE/ },
     { board: { PROJECT_ID: "sample2" }, error: /different PROJECT_ID/ },
     { board: { CONNECTOR_NAME: "other" }, error: /different CONNECTOR_NAME/ },
@@ -1990,7 +2069,7 @@ test("swarm-start starts a seat again only with --replace and the last line of i
   for (const replace of [[], ["--replace", "codex=none"], ["--replace", "codex=" + randomUUID()]]) {
     const child = start("--spawn-claude", "1", "--spawn-codex", ...replace);
     assert.equal(child.status, 1);
-    assert.equal(child.stderr, "Nothing was started, because of an earlier launch. Leave out the agents that are running. For each of the others, "
+    assert.equal(withoutWarning(child.stderr), "Nothing was started, because of an earlier launch. Leave out the agents that are running. For each of the others, "
       + `a person first has to check that no session is left. Then use: --replace codex=${env.THREAD}\n`);
   }
   // The same rule protects a new project whose ID was used before. Nothing is created for it.

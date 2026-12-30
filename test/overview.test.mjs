@@ -76,7 +76,8 @@ describe("the overview", { concurrency: 3 }, () => {
     assert.deepEqual(names(seen.questions), ["created_at from id part_of text title"]);
     assert.deepEqual(names(seen.questions_closed), ["closed_at closed_by closed_in created_at from id part_of title"]);
     const [project] = (await request("viewer", "/api/overview")).projects;
-    assert.deepEqual(Object.keys(project).sort(), ["name", "overview", "project_id", "repo", "reported_at", "status"]);
+    assert.deepEqual(Object.keys(project).sort(), ["name", "overview", "project_id", "repo", "reported_at", "status", "wakes_check"]);
+    assert.deepEqual(Object.keys(project.wakes_check).sort(), ["checked_at", "different", "last_at", "missed"]);
 
     assert.deepEqual(seen.open.map(p => p.title), ["Who can write?", null, "Build the page"]);
     assert.deepEqual(ids(seen.finished), [grab.id]);
@@ -247,14 +248,14 @@ describe("the overview", { concurrency: 3 }, () => {
     assert.deepEqual([ids(seen.open), seen.finished.map(p => p.id).includes(other.id)], [[added.id], true]);
   });
 
-  test("a lost report changes no answer, and the next poll repairs it", async t => {
-    const { request, create, call } = await start(t);
+  test("a lost report changes no answer, and the next question to the board repairs it", async t => {
+    const { create, call } = await start(t);
     const board = await create("demo");
     await board.see();
     await call("lose", { count: 1 });
     const { id } = await board.post("claude1", { to: "codex", kind: "task", title: "Late" });
     assert.deepEqual(ids((await board.see()).open), []);
-    await request("poller", "/api/poll");
+    await call("poll", { ask: true });
     assert.deepEqual(ids((await board.see()).open), [id]);
   });
 
@@ -309,7 +310,7 @@ describe("the overview", { concurrency: 3 }, () => {
   });
 
   test("changes by an older Worker show up, although it doesn't count them, and old posts stay out", async t => {
-    const { request, create, call } = await start(t);
+    const { create, call } = await start(t);
     const board = await create("demo");
     const { id } = await board.post("claude1", { to: "codex", kind: "task", title: "Build it" });
     await board.see();
@@ -317,18 +318,18 @@ describe("the overview", { concurrency: 3 }, () => {
     const insert = (kind, title, reply_to) => call("exec", { id: "demo", text: `INSERT INTO posts (author, "to", body, title, kind, reply_to, created_at, updated_at)
       VALUES ('claude1', 'cursor', 'old', '${title}', '${kind}', ${reply_to}, ${Date.now()}, ${Date.now()})` });
     await insert("task", "Sent by the older Worker", "NULL");
-    await request("poller", "/api/poll");
+    await call("poll", { ask: true });
     assert.equal(await board.reports(), 1);
     assert.deepEqual(ids((await board.see()).open), [id]);
     // Once it's known, that's it.
-    await request("poller", "/api/poll");
+    await call("poll", { ask: true });
     assert.equal(await board.reports(), 0);
     // A reply to a post from before isn't about a task, and it isn't refused either.
     assert.equal((await board.post("cursor", { to: "claude1", reply_to: id + 1, done: true })).task, undefined);
     // Without any post, an hour is the limit.
     await call("exec", { id: "demo", text: "UPDATE posts SET status = 'done' WHERE id = " + id });
     await board.reports();
-    await request("poller", "/api/poll");
+    await call("poll", { ask: true });
     assert.equal(await board.reports(), 0);
   });
 
@@ -344,22 +345,17 @@ describe("the overview", { concurrency: 3 }, () => {
 
     const busy = await board.beat("codex", "busy");
     await sleep(20);
-    await board.beat("codex", "busy");
     await board.reports();
-    // The same status again is no news.
-    await board.beat("codex", "busy");
-    assert.equal(await board.reports(), 0);
-    assert.equal((await line("codex")).since, busy.updated_at);
-    // But after some work, it says that the agent has finished it.
-    await board.beat("claude1", "idle");
-    await board.reports();
-    await board.beat("claude1", "idle");
-    assert.equal(await board.reports(), 0);
+    // The same status again is reported, too, because the server looks at its time. The status keeps its real start.
+    const again = await board.beat("codex", "busy");
+    assert.equal(await board.reports(), 1);
+    const { since, heartbeat_at: beat } = await line("codex");
+    assert.deepEqual([since, beat], [busy.updated_at, again.updated_at]);
+    assert.ok(beat > since);
+    // After some work, it says that the agent has finished it.
     await board.post("claude1", { to: "codex", body: "a note" });
     await sleep(5);
-    await board.reports();
     await board.beat("claude1", "idle");
-    assert.equal(await board.reports(), 1);
     const { heartbeat_at, acted_at } = await line("claude1");
     assert.ok(heartbeat_at > acted_at);
     // What the board says about an agent stays as it was.

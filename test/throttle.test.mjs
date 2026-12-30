@@ -51,7 +51,8 @@ function harness(t, expectedWarnings = 0) {
       getByName() {
         objects.push("REGISTRY");
         return {
-          activeBoards: () => [], lookup: id => ({ status: "active", board_name: id }),
+          poll: () => ({ polled_projects: 0, failed_projects: [], targeted: [], open_grab_offers: [], escalations: [] }),
+          lookup: id => ({ status: "active", board_name: id }),
           list: () => ({ status: 200, data: {} }),
         };
       },

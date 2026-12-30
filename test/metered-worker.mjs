@@ -38,6 +38,17 @@ export class ProjectRegistry extends metered(Registry) {
     return { registry, names, reports };
   }
 
+  // With ask, the next poll has to ask every board, as if nothing was kept. The Worker itself never does that.
+  asking = false;
+  activeBoards() {
+    const boards = super.activeBoards();
+    return this.asking ? boards.map(board => ({ ...board, wakes: null })) : boards;
+  }
+  poll(ask = false) {
+    this.asking = ask;
+    try { return super.poll(); } finally { this.asking = false; }
+  }
+
   // Lose the next reports, as if the connection broke.
   reports = 0;
   lost = 0;
@@ -85,6 +96,7 @@ export class ProjectBoard extends metered(Board) {
     sql.exec("UPDATE posts SET created_at = created_at - ?", ms);
     sql.exec("UPDATE posts SET lease_expires_at = lease_expires_at - ? WHERE status = 'claimed'", ms);
     sql.exec("UPDATE offers SET starts_at = starts_at - ?, ends_at = ends_at - ?", ms, ms);
+    this.changed();
   }
 
   setSlots(id, slots) {
@@ -94,6 +106,7 @@ export class ProjectBoard extends metered(Board) {
     for (const [agent, start, end] of slots) {
       sql.exec("INSERT INTO offers VALUES (?, ?, ?, ?)", id, agent, now + start, now + end);
     }
+    this.changed();
   }
 
   // Replay inside the object so comparing every step needs no network round trips.
@@ -111,8 +124,13 @@ export class ProjectBoard extends metered(Board) {
     const pick = list => list[Math.floor(random() * list.length)];
     const status = () => pick(["idle", "idle", "busy", "offline"]);
     const grabs = [];
-    const seen = { steps: 0, targeted: 0, open_grab_offers: 0, escalations: 0, quiet: 0 };
+    const seen = { steps: 0, targeted: 0, open_grab_offers: 0, escalations: 0, quiet: 0, kept: 0 };
     this.quietWakes = 0;
+    const answer = () => {
+      const { targeted, open_grab_offers, escalations, revision, changes_at } = this.pending(project_id);
+      return { feed: { targeted, open_grab_offers, escalations }, revision, changes_at };
+    };
+    let kept = answer();
     Date.now = () => now;
     try {
       for (let step = 0; step < 400; step++) {
@@ -150,7 +168,23 @@ export class ProjectBoard extends metered(Board) {
           now += pick([-1, 0, 1, 30_000]) + 15 * 60_000;
         }
 
-        const actual = { feed: this.pending(project_id), offers: this.currentOffers() };
+        // What the board has said holds until its next change or the moment that it names, down to the last millisecond.
+        const holds = () => {
+          const { revision, ...said } = answer();
+          if (revision !== kept.revision) return true;
+          return JSON.stringify(said) === JSON.stringify({ feed: kept.feed, changes_at: kept.changes_at });
+        };
+        if (kept.changes_at === null || now < kept.changes_at) {
+          seen.kept++;
+          if (!holds()) return { step, actual: answer(), expected: kept };
+        }
+        if (kept.revision !== this.setting("revision") || (kept.changes_at !== null && now >= kept.changes_at)) kept = answer();
+        const at = now;
+        now = kept.changes_at === null ? now + 600000 : kept.changes_at - 1;
+        if (!holds()) return { step, actual: answer(), expected: kept };
+        now = at;
+
+        const actual = { feed: answer().feed, offers: this.currentOffers() };
         const offers = this.originalOffers();
         const expected = { feed: this.originalPending(project_id, offers), offers };
         if (JSON.stringify(actual) !== JSON.stringify(expected)) return { step, actual, expected };
@@ -242,7 +276,7 @@ export default {
   async fetch(request, env) {
     const match = /^\/metered\/([a-z]+)$/.exec(new URL(request.url).pathname);
     if (!match) return worker.fetch(request, env);
-    const { id, ids, explain, count, post, slots, seed, seats, ms, text, args } = await request.json();
+    const { id, ids, explain, count, post, slots, seed, seats, ms, text, args, ask } = await request.json();
     const projects = env.REGISTRY.getByName("registry");
     if (match[1] === "drain") {
       const { registry, names, reports } = await projects.drainProjects(ids);
@@ -250,6 +284,7 @@ export default {
       for (const [i, name] of names.entries()) boards[ids[i]] = await env.BOARD.getByName(name).drain(explain);
       return Response.json({ registry, boards, reports });
     }
+    if (match[1] === "poll") return Response.json(await projects.poll(ask));
     if (match[1] === "lose") return Response.json(await projects.lose(count) ?? null);
     if (match[1] === "address") return Response.json((await projects.lookup(id)).board_name);
     if (match[1] === "report") return Response.json(await projects.report(...args) ?? null);
