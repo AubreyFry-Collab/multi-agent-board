@@ -662,6 +662,24 @@ Still open for you: 3. If one of them is finished, reply to it with --done. If t
     assert.equal(existsSync(join(b.dir, "curl.log")), false);
   });
 
+  test("only the exact marker selects an HTTPS origin from the environment", async t => {
+    const b = await board(t);
+    const doc = b.doc.replace(address, "from the environment");
+    b.file("repo/BOARD.md", doc);
+    for (const BOARD_URL of [undefined, "", "from the environment", "http://board.test", address + "/path",
+      "https://.", address + ":65536", address.replace("//", "//user@")]) {
+      b.fails(["wake"], /Set BOARD_URL/, { BOARD_URL });
+    }
+    for (const bad of [doc + "BOARD_URL=" + address + "\n", doc.replace("environment", "environment ")]) {
+      b.file("repo/BOARD.md", bad);
+      b.fails(["wake"], /no usable BOARD_URL/, { BOARD_URL: address });
+    }
+    assert.equal(existsSync(join(b.dir, "curl.log")), false);
+    b.file("repo/BOARD.md", doc.replaceAll("\n", "\r\n"));
+    assert.match(b.ok(["wake"], { BOARD_URL: address }), /New for codex/);
+    assert.ok(b.log().includes(address + b.path));
+  });
+
   test("the token goes only to the board in BOARD.md, and never into an argument, a file or a log", async t => {
     const b = await board(t);
     await b.post("claude1", "codex", "Hello");

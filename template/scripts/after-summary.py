@@ -175,10 +175,10 @@ def window(model):
             return item["autoCompactWindow"]
         if default is None and positive(settings.get("autoCompactWindow")):
             default = settings["autoCompactWindow"]
-    return default or 400_000
+    return default
 
 
-def hint(stream, session, marker):
+def hint(stream, session, markers):
     latest = None
     for row in rows(stream, session, tail_only=True):
         if row.get("subtype") == "compact_boundary":
@@ -194,9 +194,15 @@ def hint(stream, session, marker):
     usage = latest["usage"]
     counts = [usage.get(key, 0) for key in ("input_tokens", "cache_read_input_tokens",
                                             "cache_creation_input_tokens")]
-    if ("input_tokens" in usage and all(type(n) is int and n >= 0 for n in counts)
-            and 4 * sum(counts) >= 3 * window(latest.get("model"))):
+    if "input_tokens" not in usage or not all(type(n) is int and n >= 0 for n in counts):
+        return
+    # 75% of the window. If nothing names its size, once for 400,000 tokens and once more for 1,000,000.
+    size = window(latest.get("model"))
+    marks = [size * 3 // 4] if size else [300_000, 750_000]
+    due = [marker for marker, mark in zip(markers, marks) if sum(counts) >= mark and not marker.exists()]
+    for marker in due:
         marker.touch(mode=0o600, exist_ok=False)
+    if due:
         print(HINT)
 
 
@@ -213,19 +219,23 @@ def main():
             raise ValueError()
         folder = private_dir()
         key = hashlib.sha256(session.encode()).hexdigest()
-        marker = folder / (key + ".hint")
+        markers = [folder / (key + suffix) for suffix in (".hint", ".2.hint")]
         path = folder / (key + ".txt")
         if compact:
-            marker.unlink(missing_ok=True)
+            for marker in markers:
+                marker.unlink(missing_ok=True)
             path.unlink(missing_ok=True)
             # Retire abandoned records on later compactions, including after a restart.
             cutoff = time.time() - 7 * 86400
             for old in folder.iterdir():
                 if old.suffix in (".txt", ".hint") and old.lstat().st_mtime < cutoff:
                     old.unlink(missing_ok=True)
-        elif marker.exists():
-            marker.touch()  # Keep the one-hint rule for long active chats.
-            return
+        else:
+            given = [marker for marker in markers if marker.exists()]
+            for marker in given:
+                marker.touch()  # Remember it for long active chats, too.
+            if len(given) == len(markers):
+                return
         transcript = Path(event["transcript_path"])
         if not transcript.is_absolute() or not transcript.is_file():
             raise ValueError()
@@ -242,7 +252,7 @@ def main():
                 if not has_operator:
                     print("This record has no operator messages. Follow the manual recovery steps.")
             else:
-                hint(stream, session, marker)
+                hint(stream, session, markers)
     except Exception:
         if compact:
             print(MISSING)

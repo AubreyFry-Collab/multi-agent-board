@@ -426,6 +426,18 @@ test("a pre-existing board without the rotation and wake columns migrates on upg
     db.close();
   }
 
+  // That Worker reports nothing, so the registry finds out when it asks the board again. That's after a minute, so
+  // here, its last question was long ago.
+  const registryDir = join(dir, ".wrangler/state/v3/do/agent-board-zone-a-ProjectRegistry");
+  let asked = 0;
+  for (const file of await readdir(registryDir)) {
+    if (!file.endsWith(".sqlite") || file === "metadata.sqlite") continue;
+    const db = new DatabaseSync(join(registryDir, file));
+    asked += Number(db.prepare("UPDATE projects SET checked_at = 1 WHERE project_id = 'upgrade'").run().changes);
+    db.close();
+  }
+  assert.equal(asked, 1);
+
   // The migration is idempotent across restarts.
   request = await start();
   assert.deepEqual(await woken(), [["claude1", quiet.id + 1]]);

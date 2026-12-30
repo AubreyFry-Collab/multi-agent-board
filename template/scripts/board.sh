@@ -42,7 +42,17 @@ setup() {
   [[ -f $root/BOARD.md ]] || fail "there is no BOARD.md in $root"
   board=$(<"$root/BOARD.md")
   [[ ! $board =~ \{\{[A-Z_]+\}\} ]] || fail "BOARD.md still has the placeholder ${BASH_REMATCH[0]}. Tell the operator"
-  url=$(coordinate BOARD_URL 'https://[A-Za-z0-9.-]+(:[0-9]+)?')
+  local origin='https://[A-Za-z0-9.-]+(:[0-9]+)?'
+  url=$(coordinate BOARD_URL "($origin|from the environment)")
+  if [[ $url == 'from the environment' ]]; then
+    local label='[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?'
+    local https="^https://$label([.]$label)*(:[1-9][0-9]{0,4})?$"
+    if [[ ! ${BOARD_URL:-} =~ $https ]] ||
+        { [[ $BOARD_URL == https://*:* ]] && (( ${BOARD_URL##*:} > 65535 )); }; then
+      fail 'Set BOARD_URL to the HTTPS board origin in the environment. Nothing was sent'
+    fi
+    url=$BOARD_URL
+  fi
   project=$(coordinate PROJECT_ID '[a-z0-9][a-z0-9_-]*')
   zone=$(coordinate TRUST_ZONE '[a-z0-9][a-z0-9_-]*')
   [[ ${BOARD_URL:-$url} == "$url" ]] ||

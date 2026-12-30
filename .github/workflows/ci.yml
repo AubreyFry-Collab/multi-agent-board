@@ -41,7 +41,8 @@ jobs:
           - test/swarm-launch.test.mjs
           - test/expired-claims.test.mjs test/worker.test.mjs
           - test/overview.test.mjs test/tasks.test.mjs test/viewer.test.mjs
-          - test/!(launchers|review|swarm-launch|expired-claims|worker|overview|tasks|viewer).test.mjs
+          - test/address.test.mjs test/poll-cost.test.mjs test/short-reads.test.mjs test/wake-switch.test.mjs test/wakes.test.mjs
+          - test/!(launchers|review|swarm-launch|expired-claims|worker|overview|tasks|viewer|address|poll-cost|short-reads|wake-switch|wakes).test.mjs
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7

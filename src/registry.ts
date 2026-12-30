@@ -1,10 +1,14 @@
 import { DurableObject } from "cloudflare:workers";
-import { error, overviewSchema, reply, type Env, type Overview, type Project, type Reply } from "./contract";
+import { error, inTime, overviewSchema, reply, type Env, type Overview, type Project, type Reply, type Wakes } from "./contract";
+import type { ProjectBoard } from "./board";
+import { count, counted, keepable, mistake, newer, read, reason, same, stored } from "./wakes";
 
 const projectColumns = "project_id, name, repo, description, status, created_at, archived_at";
 
 // How far the registry knows a board: the board's own count of changes, its newest post, and the time.
 export type Reported = { revision: number; newest: number; reported_at: number };
+
+type Active = { project_id: string; board_name: string; wakes: string | null; checked_at: number } & Reported;
 
 export class ProjectRegistry extends DurableObject<Env> {
   private readonly sql = this.ctx.storage.sql;
@@ -25,7 +29,10 @@ export class ProjectRegistry extends DurableObject<Env> {
         overview TEXT,
         overview_revision INTEGER,
         overview_post INTEGER,
-        overview_at INTEGER
+        overview_at INTEGER,
+        wakes TEXT,
+        checked_at INTEGER,
+        wakes_check TEXT
       )
     `);
     // Existing projects keep their original board, named after the project ID.
@@ -43,11 +50,20 @@ export class ProjectRegistry extends DurableObject<Env> {
         ALTER TABLE projects ADD COLUMN overview_at INTEGER;
       `);
     }
+    if (!columns.some(column => column.name === "wakes")) {
+      this.sql.exec(`
+        ALTER TABLE projects ADD COLUMN wakes TEXT;
+        ALTER TABLE projects ADD COLUMN checked_at INTEGER;
+        ALTER TABLE projects ADD COLUMN wakes_check TEXT;
+      `);
+    }
   }
 
   // Only lifecycle changes for the same ID wait for a board RPC. Each caller
   // gets its own failure, and the next operation rechecks the committed state.
+  private started = 0;
   private async change(id: string, run: () => Reply | Promise<Reply>) {
+    this.started++;
     const previous = this.changes.get(id) ?? Promise.resolve();
     const current = previous.then(run, run);
     this.changes.set(id, current);
@@ -102,32 +118,102 @@ export class ProjectRegistry extends DurableObject<Env> {
   }
 
   activeBoards() {
-    return this.sql.exec<{ project_id: string; board_name: string } & Reported>(`
+    return this.sql.exec<Active>(`
       SELECT project_id, COALESCE(board_name, project_id) AS board_name, COALESCE(overview_revision, 0) AS revision,
-        COALESCE(overview_post, 0) AS newest, COALESCE(overview_at, 0) AS reported_at
+        COALESCE(overview_post, 0) AS newest, COALESCE(overview_at, 0) AS reported_at,
+        wakes, COALESCE(checked_at, 0) AS checked_at
       FROM projects WHERE status = 'active' ORDER BY project_id
     `).toArray().map(board => ({ ...board, archiving: this.changes.has(board.project_id) }));
   }
 
+  // The answer to a poll, from what the boards have reported. Only a few of them have to be asked.
+  async poll() {
+    const boards = this.activeBoards(), { started } = this;
+    const found = await Promise.all(boards.map(board => this.answer(board)));
+    // One slow board holds up all answers. If a project was archived or replaced meanwhile, its answer is nobody's
+    // anymore, also if it came long before. Then the project counts as failed for this poll.
+    const now = this.started === started ? null : new Set(this.activeBoards().flatMap(b => b.archiving ? [] : [b.board_name]));
+    const answers = found.map((answer, i) => !now || now.has(boards[i]!.board_name) ? answer : null);
+    return {
+      polled_projects: answers.filter(answer => answer !== null).length,
+      failed_projects: boards.flatMap(({ project_id }, i) => answers[i] === null ? [project_id] : []),
+      targeted: answers.flatMap(a => a?.targeted ?? []),
+      open_grab_offers: answers.flatMap(a => a?.open_grab_offers ?? []),
+      escalations: answers.flatMap(a => a?.escalations ?? []),
+    };
+  }
+
+  private async answer({ archiving, ...board }: Active & { archiving: boolean }) {
+    // The archive may have stalled the board itself. Report it as unavailable
+    // so the poller keeps its retry history if the archive fails.
+    if (archiving) return null;
+    const { project_id, board_name, revision, newest, reported_at } = board;
+    const kept = stored(board), why = reason(kept, board.checked_at, Date.now());
+    if (kept && !why) return kept;
+    let answer;
+    try {
+      answer = await inTime(this.env.BOARD.getByName(board_name).pending(project_id, { revision, newest, reported_at }) as unknown as Promise<ReturnType<ProjectBoard["pending"]>>);
+    } catch {
+      return null;
+    }
+    // Meanwhile, a report may have come in. Or the project was replaced, and nothing of this answer belongs into its row.
+    const row = this.sql.exec<Pick<Active, "wakes" | "revision" | "board_name"> & { wakes_check: string | null }>(`
+      SELECT COALESCE(board_name, project_id) AS board_name, COALESCE(overview_revision, 0) AS revision, wakes, wakes_check
+      FROM projects WHERE project_id = ? AND status = 'active'
+    `, project_id).toArray()[0];
+    if (row?.board_name !== board_name) return null;
+    // A board that still runs an older version, for example during an update, is asked every time.
+    if (!("v" in answer)) return answer as Wakes;
+    const fresh = read(answer, project_id);
+    if (!fresh) return null;
+    // What the zone would say now. A report that has come in meanwhile counts, too.
+    const last = stored(row), now = Date.now();
+    const text = newer(fresh, last) && (!last || why === "check" || !same(fresh, last)) ? keepable(fresh) : null;
+    const wrong = mistake(last, fresh, answer);
+    if (text || wrong) {
+      try {
+        this.sql.exec("UPDATE projects SET wakes = COALESCE(?1, wakes), checked_at = iif(?1 IS NULL, checked_at, ?2), wakes_check = ?3 WHERE project_id = ?4",
+          text, Math.min(now, fresh.at), wrong ? count(row.wakes_check, wrong, now, fresh.revision) : row.wakes_check, project_id);
+      } catch {
+        // For example because the day's writes are used up. The poll has its answer, and the zone asks again next time.
+        console.error("wakes_not_kept");
+      }
+    }
+    return fresh;
+  }
+
   // Only a newer report of exactly this active board counts. So the order of two reports doesn't matter,
   // and a late one can't bring a deleted project back or reach a new project with the same ID.
-  report(board_name: string, { revision, newest }: Omit<Reported, "reported_at">, overview: Overview) {
+  report(board_name: string, { revision, newest }: Omit<Reported, "reported_at">, overview: Overview, wakes?: Wakes) {
+    const project_id = board_name.split(":")[0]!, now = Date.now();
+    const row = this.sql.exec<Pick<Active, "wakes" | "revision">>(`
+      SELECT COALESCE(overview_revision, 0) AS revision, wakes FROM projects
+      WHERE project_id = ? AND COALESCE(board_name, project_id) = ? AND status = 'active'
+    `, project_id, board_name).toArray()[0];
+    if (!row) return;
+    // Each part has its own order. The zone may have asked the board already and know more than this report.
+    const told = wakes && read(wakes, project_id);
+    const text = told?.revision === revision && newer(told, stored(row)) ? keepable(told) : null;
+    const ahead = Number(revision > row.revision);
+    if (!ahead && text === null) return;
     // A report that isn't what it should be is dropped, but counts as received. Otherwise the board
     // would send it again with every poll.
     const { data } = overviewSchema.safeParse(overview);
     this.sql.exec(`
-      UPDATE projects SET overview = ?, overview_revision = ?, overview_post = ?, overview_at = ?
-      WHERE project_id = ? AND COALESCE(board_name, project_id) = ? AND status = 'active'
-        AND COALESCE(overview_revision, 0) < ?
-    `, data ? JSON.stringify(data) : null, revision, newest, Date.now(), board_name.split(":")[0]!, board_name, revision);
+      UPDATE projects SET overview = iif(?1, ?2, overview), overview_revision = iif(?1, ?3, overview_revision),
+        overview_post = iif(?1, ?4, overview_post), overview_at = iif(?1, ?5, overview_at),
+        wakes = COALESCE(?6, wakes), checked_at = iif(?6 IS NULL, checked_at, ?8) WHERE project_id = ?7
+    `, ahead, data ? JSON.stringify(data) : null, revision, newest, now, text, project_id, Math.min(now, told?.at ?? now));
   }
 
   // An archived board refuses every post, so nobody could close what it last reported as open.
   overview() {
-    return this.sql.exec<{ project_id: string; name: string; repo: string | null; status: string; reported_at: number | null; overview: string | null }>(
-      "SELECT project_id, name, repo, status, overview_at AS reported_at, overview FROM projects ORDER BY project_id"
-    ).toArray().map(({ overview, reported_at, ...project }) => project.status === "active"
-      ? { ...project, reported_at, overview: overview === null ? null : JSON.parse(overview) as Overview } : project);
+    return this.sql.exec<{ project_id: string; name: string; repo: string | null; status: string; reported_at: number | null; overview: string | null; checked_at: number | null; wakes_check: string | null }>(
+      "SELECT project_id, name, repo, status, overview_at AS reported_at, overview, checked_at, wakes_check FROM projects ORDER BY project_id"
+    ).toArray().map(({ overview, reported_at, checked_at, wakes_check, ...project }) => project.status === "active" ? {
+      ...project, reported_at, overview: overview === null ? null : JSON.parse(overview) as Overview,
+      wakes_check: { checked_at, ...counted(wakes_check) },
+    } : project);
   }
 
   lookup(id: string) {

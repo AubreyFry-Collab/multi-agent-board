@@ -25,7 +25,7 @@ Use what the request already says, and ask for everything else in one message. *
 
 - **Zone:** the trust zone for the project. If the request doesn't name it, ask, unless only one is possible.
 - **GitHub owner:** the account or organization that will own the repository. A zone can have more than one. If the request doesn't say which, ask.
-- **New or existing repository:** a new one is private and starts from `template/`. For an existing one, explain the [installed files and hooks](../../../SETUP.md#install-or-update-the-board-files) and the direct push to its default branch before the operator decides.
+- **New or existing repository:** a new one is private and starts from `template/`. For an existing one, ask: "Do agent sessions already work on it?" If so, read [Bring an existing project in](../../EXISTING-PROJECTS.md) first. They can stay. They pull the new files and join the board first, and only then do you start the missing agents. Also explain the [installed files and hooks](../../../SETUP.md#install-or-update-the-board-files) and the direct push to its default branch before the operator decides.
 - **Project name:** suggest a project ID and a repository name to go with it. The ID must be unique in the zone, with 1 to 100 lowercase letters, digits, `_` and `-`, starting with a letter or digit.
 - **Goal:** what the project should achieve, and how the operator will know it's done.
 
@@ -91,13 +91,16 @@ Show the operator a short summary:
 - The commit author, and anyone who will be invited to the repository
 - Who starts the agents, if it isn't you
 - The agents' settings: the saved `seat_defaults` from `private/config.json`, or the model, effort level or permission mode that the operator asked for
+- Only if the operator mentions special tools, keys or hosts: which [cloud environment](../../../SETUP.md#cloud-environments) each agent gets
 - For an existing repository, explain that the launcher pushes onboarding files directly to the default branch. If its rules require a pull request for those files, stop before step 5 and arrange that with the owner.
 
 **Create nothing until the operator replies with a direct yes.** If any of this changes, even in the reply itself, show the new plan and ask again.
 
 ## 5. Create and register the project
 
-For an existing repository, [preview the installation](../../../SETUP.md#install-or-update-the-board-files) in a clean clone first. Review the hooks, the pointer at the top of `AGENTS.md`, and any old project rules. Keep a missing `CLAUDE.md` absent in an existing repository. Resolve collisions before onboarding. Add `--existing-repo` for the actual launch. A running project gets an update PR instead of another registration.
+For every public repository, use a release without private starter files. Add `--board-url-from-env` to the installer preview, the registration command and any retry. Check that `BOARD.md` says `BOARD_URL=from the environment` and that REST agents have the real address in their trusted zone environment.
+
+For an existing repository, [preview the installation](../../../SETUP.md#install-or-update-the-board-files) in a clean clone first. Review the board files, manifest, hooks, pointer in `AGENTS.md`, `.gitignore` exceptions, any new `BRAIN.md` or `ACCOUNTS.md` and any old project rules. Keep a missing `CLAUDE.md` absent in an existing repository. Resolve collisions before onboarding. Add `--existing-repo` for the actual launch. A running project gets an update PR instead of another registration.
 
 ```bash
 (
@@ -152,7 +155,7 @@ GH_TOKEN="${OWNER_TOKEN:?}" node scripts/swarm-launch.mjs --zone zone-a \
 
 If the connector's name isn't `agent-board-` and the zone, put `CONNECTOR_NAME=` and its name before `node`.
 
-Compare the zone, the repository and the agents' settings with step 4. Agents start with the saved `seat_defaults` from `private/config.json`, or their account's own settings when nothing is saved. If the operator asks for another model, effort level or permission mode, add the options from [Model, effort and permission mode](../../../SETUP.md#model-effort-and-permission-mode). Don't choose these for the operator.
+Compare the zone, the repository and the agents' settings with step 4. Agents start with the saved `seat_defaults` from `private/config.json`, or their account's own settings when nothing is saved. The plan also shows each agent's cloud environment. If the operator asks for another model, effort level, permission mode or environment, add the options from [Model, effort and permission mode](../../../SETUP.md#model-effort-and-permission-mode). Don't choose these for the operator.
 
 **2. Start the agents.** Add `--confirm my-project` to the same command. Allow 12 minutes for the whole command, including up to 8 minutes to start the agents. If it was cut off, the launch may still be running. Run the first command again. It starts nothing and shows how far the launch got.
 
@@ -173,7 +176,7 @@ Compare the zone, the repository and the agents' settings with step 4. Agents st
 2. **Ask them to check the account.** The output doesn't say why an agent got no session. Is the account still signed in on the seat host? Does its plan include the chosen model and effort level? Is its usage limit reached?
 3. **Only when they say that no session is left,** repeat the command with that agent's printed `--replace` option, first without `--confirm`. If other agents show `no launch recorded`, they never started. Add their printed options too, for example `--replace codex=none`.
 
-Each option fits one launch only, so an old command can't start anything twice. To replace an agent that has already worked in the project, follow [Replace a lost agent](../../../SETUP.md#replace-a-lost-agent).
+Each option fits one launch only, so an old command can't start anything twice. To replace an agent that has already worked in the project, follow [Replace an agent's session](../../../SETUP.md#replace-an-agents-session).
 
 If the command can't be used, [start the agents by hand](../../../SETUP.md#start-agents-by-hand).
 

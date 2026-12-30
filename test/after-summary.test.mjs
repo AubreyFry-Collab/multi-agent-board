@@ -203,6 +203,36 @@ test("latest main usage, one hint per summary and no look back through a boundar
   }
 });
 
+test("if nothing names the size of the window, there's one more hint for a window of 1,000,000 tokens", t => {
+  const f = fixture(t);
+  for (const [tokens, due] of [[300000, true], [749999, false], [750000, true], [990000, false]]) {
+    f.append(usage(tokens));
+    assert.equal(hint.test(f.prompt()), due, String(tokens));
+    assert.equal(f.prompt(), "");
+  }
+  f.append(boundary);
+  record(f.compact());
+  // Past both marks at once, for example because the hook is new in this project: one hint is enough.
+  f.append(usage(800000));
+  assert.match(f.prompt(), hint);
+  f.append(usage(900000));
+  assert.equal(f.prompt(), "");
+  // A size that is known has only one mark.
+  const known = fixture(t);
+  known.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = "400000";
+  known.append(usage(300000));
+  assert.match(known.prompt(), hint);
+  known.append(usage(750000));
+  assert.equal(known.prompt(), "");
+  // The size can become known later, for example after a change of the model. That's no reason for another hint.
+  const later = fixture(t);
+  later.append(usage(300000));
+  assert.match(later.prompt(), hint);
+  later.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = "400000";
+  later.append(usage(301000));
+  assert.equal(later.prompt(), "");
+});
+
 test("window priority is environment, model, general, default", t => {
   const f = fixture(t);
   const user = join(f.dir, "config");

@@ -339,6 +339,16 @@ test("100 posts with JSON control characters stay compact, even on a partial ale
   assert.ok(JSON.stringify(result).length < 50_000);
 });
 
+test("an undeliverable alert explains a rejected Codex login, and any other code changes nothing", async t => {
+  const { run } = await board(t, () => ({ ...empty, posts: [post] }));
+  const plain = await run({ ...targeted, kind: "undeliverable" });
+  const rejected = await run({ ...targeted, kind: "undeliverable", code: "codex_login_rejected" });
+  assert.match(rejected.summary, /Codex login was rejected.*Ask the operator before you renew it.*Nothing has to be sent again/);
+  assert.deepEqual({ ...rejected, summary: plain.summary }, { ...plain, code: "codex_login_rejected" });
+  for (const code of ["something_new", { a: 1 }, null]) assert.deepEqual(await run({ ...targeted, kind: "undeliverable", code }), plain);
+  assert.equal((await run({ ...targeted, kind: "session_id_changed", code: "codex_login_rejected" })).code, undefined);
+});
+
 test("all three alerts warn about untrusted posts without claiming acknowledgement", async t => {
   const { run, calls } = await board(t, () => ({ ...empty, posts: [post] }));
   for (const kind of ["escalation", "undeliverable", "session_id_changed"]) {

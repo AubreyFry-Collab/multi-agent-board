@@ -19,8 +19,8 @@
     "email": "default@example.com"
   },
   "seat_defaults": {
-    "claude1": { "model": "example-model", "effort": "high", "permission_mode": "auto" },
-    "claude2": { "model": "example-model", "effort": "medium", "permission_mode": "acceptEdits" },
+    "claude1": { "model": "example-model", "effort": "high", "permission_mode": "auto", "environment": "env_example1" },
+    "claude2": { "model": "example-model", "effort": "medium", "permission_mode": "acceptEdits", "environment": "env_example2" },
     "codex": { "model": "example-model", "effort": "high" },
     "cursor": { "model": "example-model", "params": [{ "id": "example-setting", "value": "high" }] }
   }

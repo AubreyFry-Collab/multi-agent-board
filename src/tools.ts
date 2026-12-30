@@ -146,24 +146,5 @@ export const toolList = Object.entries(tools).map(([name, tool]) => ({
 }));
 
 export async function poll(env: Env) {
-  const projects = await registry(env).activeBoards();
-  const feeds = await Promise.all(projects.map(async ({ project_id, board_name, archiving, ...reported }) => {
-    // The archive may have stalled the board itself. Report it as unavailable
-    // so the poller keeps its retry history if the archive fails.
-    if (archiving) return null;
-    try {
-      return await env.BOARD.getByName(board_name).pending(project_id, reported);
-    } catch {
-      return null;
-    }
-  }));
-  const results = feeds.filter(feed => feed !== null);
-  return {
-    trust_zone: env.TRUST_ZONE,
-    polled_projects: results.length,
-    failed_projects: projects.flatMap(({ project_id }, i) => feeds[i] === null ? [project_id] : []),
-    targeted: results.flatMap(r => r.targeted),
-    open_grab_offers: results.flatMap(r => r.open_grab_offers),
-    escalations: results.flatMap(r => r.escalations),
-  };
+  return { trust_zone: env.TRUST_ZONE, ...await registry(env).poll() };
 }

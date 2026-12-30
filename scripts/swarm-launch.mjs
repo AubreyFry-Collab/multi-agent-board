@@ -20,8 +20,8 @@ const SEATS = {
 };
 // The options of swarm-start.sh that this command passes on. --env is missing on purpose, because it
 // could name another zone's Codex environment.
-const SETTINGS = ["claude-model", "claude-effort", "claude-permission-mode", "model", "effort", "cursor-model", "cursor-param"];
-const STATUS_LINE = /^(claude1|claude2|codex|cursor) ([A-Za-z0-9][A-Za-z0-9:_-]{0,199})((?: --(?:model|effort|permission-mode|param) [A-Za-z0-9_.:/@=,+[\]-]+)*) ?$/;
+const SETTINGS = ["claude-model", "claude-effort", "claude-permission-mode", "claude1-environment", "claude2-environment", "model", "effort", "cursor-model", "cursor-param"];
+const STATUS_LINE = /^(claude1|claude2|codex|cursor) ([A-Za-z0-9][A-Za-z0-9:_-]{0,199})((?: --(?:model|effort|permission-mode|environment|env|param) [A-Za-z0-9_.:/@=,+[\]-]+)*) ?$/;
 // Why swarm-start.sh can stop. Its output can come from another computer, so only these texts are shown.
 const REASONS = [
   ["Another launch", "Another launch for this project is still running."],
@@ -33,6 +33,7 @@ const REASONS = [
   ["BOARD.md", "BOARD.md on GitHub is not filled in, or doesn't fit this zone, project, repository or connector."],
   ["Expected a regular", "BOARD.md on GitHub is missing or not a normal file."],
   ["Invalid launch options", "It doesn't accept the settings for an agent."],
+  ["No cloud environment", "No cloud environment is set for a Claude account. Put its ID into seat_defaults in private/config.json."],
   ["The --c", "A setting belongs to an agent that isn't started."],
   ["Missing or invalid Cursor API key", "The zone's Cursor key is missing or invalid."],
   ["Set CURSOR_AGENTS_FILE", "CURSOR_AGENTS_FILE is missing."],
@@ -182,11 +183,12 @@ async function look() {
   if (answer.status !== 0) return `${place} isn't ready. ${reason(answer)}`;
   const [running, ...lines] = answer.stdout.split("\n").filter(Boolean);
   const found = lines.map(line => STATUS_LINE.exec(line));
-  if (!/^running=(true|false)$/.test(running) || found.length !== wanted.length || !found.every((match, i) => match?.[1] === wanted[i])) {
+  if (!running?.startsWith("plan=2 ")) return `${place} has another version of these scripts. Update both.`;
+  if (!/^plan=2 running=(true|false)$/.test(running) || found.length !== wanted.length || !found.every((match, i) => match?.[1] === wanted[i])) {
     return `${place} gave an unexpected answer.`;
   }
   return {
-    running: running === "running=true",
+    running: running === "plan=2 running=true",
     cos: reply.agents.some(agent => agent.agent_id === "cos"),
     seats: found.map(([, seat, last, used]) => ({ seat, last, used: used.trim(), ...registration(reply.agents, seat) })),
   };
@@ -234,10 +236,18 @@ function nextStep(entry) {
     + `"Take over the ${seat} seat. Your session ID is ${last}. Register it with replace: true, then read the board." A bot must not send this text.`;
 }
 
+function showSettings({ seat, used }) {
+  const pattern = /--env(?:ironment)? (\S+)/g;
+  // As for every setting, the last value counts.
+  const environment = seat === "cursor" ? "from .cursor/environment.json in the repository, or Cursor's default"
+    : [...used.matchAll(pattern)].at(-1)?.[1] ?? "not set, so Claude takes one from the account's list";
+  return `. Settings: ${used.replace(pattern, "").replace(/ +/g, " ").trim() || "the account's own"}. Environment: ${environment}`;
+}
+
 function showSeats(seats, withSettings) {
   for (const entry of seats) {
     const { seat, last } = entry;
-    console.log(`  ${seat}: ${describe(entry)}` + (withSettings ? `. Settings: ${entry.used || "the account's own"}` : ""));
+    console.log(`  ${seat}: ${describe(entry)}` + (withSettings ? showSettings(entry) : ""));
     if (SEATS[seat].valid(last) && seat !== "codex") {
       const title = seat === "cursor" ? `${project.slice(0, 93)} cursor` : `${project} ${seat}`;
       console.log(`    Expected launch title for ${last} is "${title}".`);

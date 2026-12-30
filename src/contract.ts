@@ -118,6 +118,27 @@ export const overviewSchema = z.object({
 });
 export type Overview = z.infer<typeof overviewSchema>;
 
+// What a board would say to the poll: whom to wake, until when that holds if nobody does anything, and the
+// board's own count of changes that it belongs to. A later version that means something else gets another v.
+const target = {
+  project_id: z.string(), agent_id: z.string(), max_post_seq: z.int().positive(), harness: z.string(),
+  account: z.string().nullable(), session_id: z.string().nullable(), status: z.string().nullable(), updated_at: time,
+};
+const list = <K extends string>(kind: K) => z.array(z.object({ kind: z.literal(kind), ...target, post_id: z.int().positive(), rotation: z.int() }));
+export const wakesSchema = z.object({
+  v: z.literal(1), revision: z.int().nonnegative(), at: z.int(), changes_at: time,
+  targeted: z.array(z.object({ kind: z.literal("targeted"), ...target, last_read_seq: z.int().nonnegative() })),
+  open_grab_offers: list("open_grab_offer"), escalations: list("escalation"),
+});
+export type Wakes = z.infer<typeof wakesSchema>;
+
+// Neither a board nor the registry waits for the other one forever.
+export function inTime<T>(answer: Promise<T>) {
+  let timer: ReturnType<typeof setTimeout>;
+  const late = new Promise<never>((_, fail) => { timer = setTimeout(fail, 5000, new Error("timeout")); });
+  return Promise.race([answer, late]).finally(() => clearTimeout(timer));
+}
+
 export function reply<T extends object>(data: T, status = 200) {
   return { data, status };
 }

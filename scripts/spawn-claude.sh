@@ -3,11 +3,11 @@ set -euo pipefail
 umask 077
 
 usage() {
-  echo 'Usage: spawn-claude.sh --account 1|2 --repo PATH --prompt TEXT [--name TITLE] [--model MODEL] [--effort low|medium|high|xhigh|max] [--permission-mode acceptEdits|auto|plan] [--log PATH]' >&2
+  echo 'Usage: spawn-claude.sh --account 1|2 --repo PATH --prompt TEXT [--name TITLE] [--model MODEL] [--effort low|medium|high|xhigh|max] [--permission-mode acceptEdits|auto|plan] [--environment ID] [--log PATH]' >&2
   exit 2
 }
 
-account='' repo='' prompt='' name='' log='' model='' effort='' mode='' check=false
+account='' repo='' prompt='' name='' log='' model='' effort='' mode='' environment='' check=false
 while (( $# )); do
   # Check the options below and exit without launching anything.
   if [[ $1 == --check ]]; then check=true; shift; continue; fi
@@ -28,6 +28,10 @@ while (( $# )); do
       # The modes that cloud sessions support.
       [[ $2 =~ ^(acceptEdits|auto|plan)$ ]] || usage
       mode=$2 ;;
+    --environment)
+      # It goes into JSON below.
+      [[ $2 =~ ^(env|ccpool)_[a-zA-Z0-9]{1,100}$ ]] || usage
+      environment=$2 ;;
     *) usage ;;
   esac
   shift 2
@@ -38,6 +42,8 @@ options=()
 [[ -z $model ]] || options+=(--model "$model")
 [[ -z $effort ]] || options+=(--effort "$effort")
 [[ -z $mode ]] || options+=(--permission-mode "$mode")
+# Claude's own --environment refuses the IDs of environments that Anthropic hosts.
+[[ -z $environment ]] || options+=(--settings "{\"remote\":{\"defaultEnvironmentId\":\"$environment\"}}")
 if [[ $mode == plan ]]; then
   echo 'Warning: in plan mode the session stops and waits for someone to approve its plan' >&2 || :
 fi

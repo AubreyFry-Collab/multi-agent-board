@@ -1,6 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { isAgent, type AgentId } from "./auth";
-import { error, overviewLimits, readLimits, reply, type Args, type Env, type Overview } from "./contract";
+import { error, inTime, overviewLimits, readLimits, reply, type Args, type Env, type Overview, type Wakes } from "./contract";
 import type { Reported } from "./registry";
 import { validSession } from "./sessions.mjs";
 import { place, verdictOf, type Card } from "./tasks";
@@ -189,7 +189,7 @@ export class ProjectBoard extends DurableObject<Env> {
     this.sql.exec("CREATE INDEX IF NOT EXISTS by_task ON posts (status, updated_at) WHERE task = 0");
   }
 
-  // Counts the changes that the overview can show, in the same step that saves the change. The number lives
+  // Counts the changes that the overview or the poll can show, in the same step that saves the change. The number lives
   // in the database, because Cloudflare removes a quiet board from memory after ten seconds.
   private changed(actor?: AgentId) {
     this.sql.exec("INSERT INTO settings VALUES ('revision', '1') ON CONFLICT (key) DO UPDATE SET value = value + 1");
@@ -202,21 +202,43 @@ export class ProjectBoard extends DurableObject<Env> {
   }
 
   // One report at a time, and another one if something changed on the way. A report that fails changes no
-  // answer: the next poll sees that the registry is behind and starts it again.
+  // answer: an alarm repeats it after 2 seconds. If that fails, too, or if the board restarts before it knows that its
+  // report failed, the registry's next regular question finds out (checkMs in wakes.ts).
   private reporting = false;
-  private async report() {
+  // Up to which change the registry has confirmed a report. After a restart, only what the registry says counts.
+  private heard = 0;
+  // A change has to arrive soon, so it sets an alarm if its report fails. A repair needs none, because the registry
+  // already has the answer for the poll and asks again within a minute. But a change can join such a repair, so this
+  // holds until a report has gone through.
+  private urgent = false;
+  private async report(change = true) {
+    if (change) this.urgent = true;
+    try {
+      await this.send();
+    } catch {
+      // Nothing of a post belongs in a log.
+      console.error("overview_report_failed");
+      if (this.urgent) await this.ctx.storage.setAlarm(Date.now() + 2000);
+    }
+  }
+
+  // Only after a report failed. If it fails again, Cloudflare repeats it a few times, with longer and longer waits.
+  async alarm() {
+    this.urgent = true;
+    await this.send();
+  }
+
+  private async send() {
     if (this.reporting) return;
     this.reporting = true;
     try {
       // Start after the change is complete, also if it's part of a transaction.
       await null;
       for (let sent = -1, revision = this.setting("revision"); revision !== sent; revision = this.setting("revision")) {
-        await this.env.REGISTRY.getByName("registry").report(this.ctx.id.name!, { revision, newest: this.newest() }, this.overview());
-        sent = revision;
+        await inTime(this.env.REGISTRY.getByName("registry").report(this.ctx.id.name!, { revision, newest: this.newest() }, this.overview(), this.wakes()));
+        this.heard = sent = revision;
       }
-    } catch {
-      // Nothing of a post belongs in a log.
-      console.error("overview_report_failed");
+      this.urgent = false;
     } finally {
       this.reporting = false;
     }
@@ -226,10 +248,11 @@ export class ProjectBoard extends DurableObject<Env> {
     return this.sql.exec<{ id: number }>("SELECT COALESCE(MAX(id), 0) AS id FROM posts").one().id;
   }
 
-  // Called by every poll with what the registry knows. An older registry knows nothing.
+  // Called whenever the registry asks, with what it knows. An older registry knows nothing.
   private checkReport({ revision = 0, newest = 0, reported_at = 0 }: Partial<Reported>) {
     if (this.reporting) return;
-    if (this.setting("revision") > revision) this.ctx.waitUntil(this.report());
+    if (this.setting("revision") > revision) this.ctx.waitUntil(this.report(false));
+    // The hourly report is a change of its own, so that the registry takes it.
     else if (this.newest() > newest || reported_at < Date.now() - reportMs) this.changed();
   }
 
@@ -472,8 +495,7 @@ export class ProjectBoard extends DurableObject<Env> {
     `, input.status ?? null, input.session_id ?? null, Date.now(), id);
     const agent = this.agents().find(a => a.agent_id === id)!;
     this.updateAvailability(previous, agent);
-    // The same status again is news only once: it says that the agent has finished what it did since.
-    if (previous.status !== agent.status || (previous.acted_at ?? 0) > previous.updated_at) this.changed();
+    this.changed();
     return reply({ ...publicAgent(agent), ...(input.status === "idle" && this.reminder(id)) });
   }
 
@@ -785,8 +807,7 @@ export class ProjectBoard extends DurableObject<Env> {
   // Freshness is ordered at schedule time (fresh before sleeping), never replayed
   // on read: each stored slot keeps its full window, falling through only if its
   // holder is no longer eligible.
-  private currentOffers(roster: () => Agent[] = () => this.agents()) {
-    const now = Date.now();
+  private currentOffers(roster: () => Agent[] = () => this.agents(), times: number[] = [], now = Date.now()) {
     // Two by_status range scans, sorted here. With ORDER BY id (or the two branches as
     // one OR) SQLite walks by_recipient instead, reading every open-grab post ever
     // stored, finished ones included.
@@ -802,6 +823,7 @@ export class ProjectBoard extends DurableObject<Env> {
     return rows.map(({ id, rotation }) => {
       // ORDER BY starts_at, ends_at makes SQLite read each slot twice.
       const slots = byPost.get(id)!.sort((a, b) => a.starts_at - b.starts_at || a.ends_at - b.ends_at);
+      for (const slot of slots) times.push(slot.starts_at, slot.ends_at);
       const idx = slots.findIndex(s => s.starts_at <= now && now < s.ends_at);
       let offeree: AgentId | null = null;
       if (idx >= 0) {
@@ -817,12 +839,26 @@ export class ProjectBoard extends DurableObject<Env> {
   }
 
   // Polling is a pure read. A release or lease expiry starts a fresh rotation.
-  pending(project_id: string, reported?: Partial<Reported>) {
-    if (reported) this.checkReport(reported);
+  // Only the board knows if a report got lost or is still on its way. So it says so itself, before it repairs anything.
+  // That makes it exactly one answer, also if two polls ask at the same time.
+  pending(_project_id: string, reported?: Partial<Reported>) {
+    const wakes = this.wakes(), { reporting } = this;
+    const answer = { ...wakes, reporting, lost: !reporting && wakes.revision > Math.max(reported?.revision ?? 0, this.heard) };
+    try {
+      if (reported) this.checkReport(reported);
+    } catch {
+      // For example because the day's writes are used up. A repair must never cost the poll its answer.
+      console.error("overview_report_failed");
+    }
+    return answer;
+  }
+
+  private wakes(): Wakes {
+    const project_id = this.ctx.id.name!.split(":")[0]!, now = Date.now(), times: number[] = [];
     // The roster is read at most once, and not at all when nothing is waiting.
     let loaded: Agent[] | undefined;
     const roster = () => loaded ??= this.agents();
-    const wake = (kind: string, agent_id: AgentId, max_post_seq: number) => {
+    const wake = <K extends string>(kind: K, agent_id: AgentId, max_post_seq: number) => {
       const agent = roster().find(a => a.agent_id === agent_id);
       return {
         kind, project_id, agent_id, max_post_seq, ...activation(agent_id),
@@ -837,7 +873,8 @@ export class ProjectBoard extends DurableObject<Env> {
     // index, so they can't hide a post that wakes.
     // If nothing else wakes the agent, a quiet post does it once it has waited long enough. The
     // oldest one decides, so it's one lookup, and the next quiet posts don't make another wake.
-    // An agent that has read everything needs none.
+    // An agent that has read everything needs none. A quiet post that is still waiting comes back as its time,
+    // with a minus, because that's when this answer changes by itself.
     const targeted = this.sql.exec<{ agent_id: AgentId; seq: number; quiet: number | null; last_read_seq: number }>(`
       SELECT a.agent_id, a.last_read_seq, MAX(
         COALESCE((SELECT MAX(p.id) FROM posts p
@@ -847,25 +884,35 @@ export class ProjectBoard extends DurableObject<Env> {
             WHERE p."to" = 'all' AND p.wake = 1 AND p.id > a.last_read_seq AND p.author != a.agent_id), 0)
         ELSE 0 END) AS seq,
         CASE WHEN (SELECT MAX(id) FROM posts) > a.last_read_seq THEN
-          (SELECT CASE WHEN p.created_at <= ? THEN p.id END FROM posts p
+          (SELECT iif(p.created_at <= ?, p.id, -p.created_at) FROM posts p
             WHERE p."to" = a.agent_id AND p.wake = 0 AND p.id > a.last_read_seq ORDER BY p.id LIMIT 1)
         END AS quiet
       FROM (
         SELECT s.agent_id, COALESCE(r.last_read_seq, 0) AS last_read_seq
         FROM (SELECT agent_id FROM agents UNION SELECT 'cos') s LEFT JOIN reads r ON r.agent_id = s.agent_id
       ) a ORDER BY a.agent_id
-    `, Date.now() - quietMs).toArray().flatMap(({ agent_id, seq, quiet, last_read_seq }) => seq || quiet
-      ? [{ ...wake("targeted", agent_id, seq || quiet!), last_read_seq }] : []);
+    `, now - quietMs).toArray().flatMap(({ agent_id, seq, quiet, last_read_seq }) => {
+      if (!seq && quiet && quiet < 0) times.push(quietMs - quiet);
+      const post = seq || Math.max(quiet ?? 0, 0);
+      return post ? [{ ...wake("targeted", agent_id, post), last_read_seq }] : [];
+    });
 
     const open_grab_offers = [];
     const escalations = [];
-    for (const { id, offeree, rotation } of this.currentOffers(roster)) {
+    for (const { id, offeree, rotation } of this.currentOffers(roster, times, now)) {
       if (offeree) {
         open_grab_offers.push({ ...wake("open_grab_offer", offeree, id), post_id: id, rotation });
       } else {
         escalations.push({ ...wake("escalation", "cos", id), post_id: id, rotation });
       }
     }
-    return { targeted, open_grab_offers, escalations };
+    // A claim that runs out puts its post on offer again.
+    const claim = this.sql.exec<{ at: number | null }>("SELECT MIN(lease_expires_at) AS at FROM posts"
+      + " WHERE \"to\" = 'any' AND status = 'claimed' AND lease_expires_at > ?", now).one().at;
+    const changes_at = times.reduce((next, at) => at > now && at < next ? at : next, claim ?? Infinity);
+    return {
+      v: 1, revision: this.setting("revision"), at: now, changes_at: changes_at === Infinity ? null : changes_at,
+      targeted, open_grab_offers, escalations,
+    };
   }
 }

@@ -32,7 +32,7 @@ export async function mcp(text: string, env: Env, identity: Identity) {
       return success({
         protocolVersion: typeof params.protocolVersion === "string" && versions.includes(params.protocolVersion)
           ? params.protocolVersion : versions.at(-1),
-        capabilities: { tools: {} }, serverInfo: { name: "agent-board", version: "1.3.0" },
+        capabilities: { tools: {} }, serverInfo: { name: "agent-board", version: "1.4.0" },
         instructions,
       });
     case "ping":

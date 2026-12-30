@@ -68,6 +68,10 @@ Before a planned summary or when prompted, write a short note in an owner-only
 file outside the checkout. Record where work stands, decisions and reasons,
 who is waiting for what, what stopped and what comes next. Leave out secrets
 and transcripts. Check the contents and the destination before pushing.
+**If a new session will take over,** also name the last post that the note covers
+(`last_read_seq`), the cloud environment and the repository, what the session may
+do (such as pushing to the handover branch), and who holds the seat. Mark quotes with "in the old session". The handover is
+for the next session. The local chat record only helps the same one.
 A separate branch has the same readers as the repository.
 
 Run `scripts/handover.sh claude1 <file>` for claude1 or
