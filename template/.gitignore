@@ -9,3 +9,6 @@ dist/
 tmp/
 **/.claude/*
 !/.claude/settings.json
+!/.claude/rules/
+/.claude/rules/*
+!/.claude/rules/board.md

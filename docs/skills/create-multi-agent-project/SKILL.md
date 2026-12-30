@@ -25,7 +25,7 @@ Use what the request already says, and ask for everything else in one message. *
 
 - **Zone:** the trust zone for the project. If the request doesn't name it, ask, unless only one is possible.
 - **GitHub owner:** the account or organization that will own the repository. A zone can have more than one. If the request doesn't say which, ask.
-- **New or existing repository:** a new one is private and starts from `template/`. An existing one is cloned, and the launcher adds only the files it lacks.
+- **New or existing repository:** a new one is private and starts from `template/`. For an existing one, explain the [installed files and hooks](../../../SETUP.md#install-or-update-the-board-files) and the direct push to its default branch before the operator decides.
 - **Project name:** suggest a project ID and a repository name to go with it. The ID must be unique in the zone, with 1 to 100 lowercase letters, digits, `_` and `-`, starting with a letter or digit.
 - **Goal:** what the project should achieve, and how the operator will know it's done.
 
@@ -35,7 +35,7 @@ If something is missing, ask whoever holds it instead of working around it.
 
 | The orchestrator needs | Who holds it |
 | --- | --- |
-| `bash`, `git`, `gh`, GNU `timeout` and Node.js 22.19 or later. You don't need `npm install`. | Your machine |
+| `bash`, `git`, `gh`, GNU `timeout`, Python 3.10 or later and Node.js 22.19 or later. You don't need `npm install`. | Your machine |
 | A GitHub token that can push to the repository and, for a new one, create it. Only new projects with workflows in `private/template/` need the `workflow` scope or Workflows write access. | The repository's owner |
 | A file with the zone's `BOARD_URL`, `TOKEN_ADMIN` and `TOKEN_COS`, named `<zone>.env`. Its folder is the `config_dir` in `private/config.json`, which may exist on only one computer. | The zone's administrator |
 
@@ -97,7 +97,7 @@ Show the operator a short summary:
 
 ## 5. Create and register the project
 
-For an existing repository, add `--existing-repo`.
+For an existing repository, [preview the installation](../../../SETUP.md#install-or-update-the-board-files) in a clean clone first. Review the hooks, the pointer at the top of `AGENTS.md`, and any old project rules. Keep a missing `CLAUDE.md` absent in an existing repository. Resolve collisions before onboarding. Add `--existing-repo` for the actual launch. A running project gets an update PR instead of another registration.
 
 ```bash
 (
@@ -117,6 +117,7 @@ Give it no spawn options, because step 7 starts the agents. The launcher lists m
 An agent that can't open the repository is no use, and the launcher can't check all of this. If you can't either, ask the operator to confirm it before the agents start:
 
 - **`BOARD.md` is filled in.** The block at the top of the pushed file has all six coordinates, with no `{{` left.
+- **The board files are installed.** Check `.board/manifest.json`, `.claude/rules/board.md`, the hooks, scripts and pointer in `AGENTS.md`. Confirm that the project's own rules stayed intact.
 - **The invitation is accepted.** If the summary in step 5 says that it's waiting for someone, that person must accept it on GitHub. The launcher accepts it only when `gh` on this computer is also signed in as that login. If the summary says that they weren't invited, invite them yourself.
 - **Every agent can reach the repository.** Both Claude accounts, Codex and Cursor each have their own GitHub connection. If one covers only selected repositories, a new one isn't included. Someone who manages the owner's GitHub account must add it under the installed GitHub Apps in GitHub's settings.
 - **The account rules fit the agents.** If the project has rules about GitHub accounts, check that they allow the account each cloud agent is connected with. Otherwise, an agent may rightly refuse to open a pull request.

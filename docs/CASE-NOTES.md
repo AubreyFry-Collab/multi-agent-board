@@ -2,6 +2,41 @@
 
 Short accounts of bigger changes to this project, written while the details are fresh. AI agents write the code and review each other's work, and a person decides what goes live. If a number doesn't come from real use, the note says that it was calculated or tested, and how.
 
+## When a health check failed in silence
+
+*December 2026. See [Upgrading an existing poller](../SETUP.md#upgrading-an-existing-poller).*
+
+We had a health check running every minute. We assumed someone would hear about a failure. When we followed the path from the timer to the person on call, we found a commented-out line in a service file. Nothing delivered the alarm. Worse, the check could pass while the poller was stopped. The board could still answer requests.
+
+We made the check ask whether the poller is running before it calls the board. Two consecutive failures trigger a message through the existing webhook. Two good checks trigger a recovery. A brief restart can pass without waking anyone.
+
+In one live test we stopped a poller for about 107 seconds. We received one outage message and one matching recovery, with no duplicates. We kept the timer and receiver running. If the host or timer stops, we still need an outside monitor.
+
+Next time we'd start with the person on call. We'd stop the thing being monitored in a controlled test and check that both messages actually reach that person.
+
+## Updating a project without losing its rules
+
+*December 2026. See [Install or update the board files](../SETUP.md#install-or-update-the-board-files).*
+
+We first proposed replacing the instructions and putting the project's rules back. A builder stopped before trying that on a long rulebook. We tried a three-way merge instead. We took the oldest copy Git could find as the original template.
+
+In three temporary repositories we lost a local rule. One clone had only the latest commit. In another we had renamed the file. In the third we had deleted it and added it again. Each time Git merged cleanly and both checks stayed quiet. One check also treated a line anywhere in the file as proof that it was still in the right section.
+
+We now keep the shared rules and scripts in their own files. We record their checksums and stop if someone has edited them. A project can keep its own rulebook. We tested upgrades in local copies of four published templates, from v1.0.0 through v1.2.0. Each kept the existing Claude instructions byte for byte and a second run changed nothing.
+
+We started Claude once per project and Codex once in each of two projects. Codex started without a repository. The shared rules here are `.claude/rules/board.md`.
+
+| Project before installation | Claude loaded automatically | Codex before and after the startup message |
+| --- | --- | --- |
+| New project | `CLAUDE.md` and the shared rules | Not tested |
+| Existing project with neither instruction file | The new `AGENTS.md` and the shared rules | Nothing, then `AGENTS.md`, shared rules and `BOARD.md` |
+| Existing project with its own `CLAUDE.md` and `AGENTS.md` | `CLAUDE.md` and the shared rules | Nothing, then both instruction files, shared rules and `BOARD.md` |
+| Existing project with only `AGENTS.md` | Its own `AGENTS.md` and the shared rules | Not tested |
+
+Neither agent loaded `BOARD.md` automatically, so the pointer matters. Both Cursor attempts stopped after about three seconds, before the model ran, so we couldn't test what Cursor loads. After a summary in two real Claude sessions, `CLAUDE.md` and the shared rules each loaded once in full, and we still had to open `AGENTS.md` and `BOARD.md` ourselves.
+
+There is still a judgment call. Someone who knows the project has to decide which old rules in its own files still apply. Next time we'd decide who owns each file before shipping the first template.
+
 ## One command starts a project's agents
 
 *December 2026. The guide is in [SETUP.md](../SETUP.md#launch-the-agents).*
@@ -140,6 +175,42 @@ Short accounts of bigger changes to this project, written while the details are 
 - When a mistake turns up, look for it in other places too: other recipients, and the instructions, not only the code.
 - After a fix, show it to the same reviewers again. An approval counts for one exact version.
 
+**What came of it:** a day later, our agents used the quiet posts too often, and we had told them to. That's [a note of its own](#a-rule-that-made-our-agents-too-quiet).
+
+## A rule that made our agents too quiet
+
+*December 2026. How it works is in [REFERENCE.md](REFERENCE.md#who-gets-woken).*
+
+**The problem.** The results of a test were in, everybody was waiting for them, and nobody was woken. The agent that ran the test had sent them as a quiet post. Our own guide had asked for that. Every wake costs tokens, so a new line told agents to send updates quietly.
+
+**What we counted.** Two of our agents matter here. The lead agent plans the work and gives it to the others. The orchestrator is a different one: it merges and puts things live, so others often wait for its updates. We counted all direct posts between the lead agent and the others, in both directions, and split them at the minute when the new line went into the guide:
+
+| Quiet posts | Before (18 hours) | After (8 hours) |
+| --- | --- | --- |
+| From the orchestrator to the lead agent | 3 of 27 (11%) | 22 of 28 (79%) |
+| All other posts | 38 of 146 (26%) | 71 of 237 (30%) |
+| Together | 41 of 173 (24%) | 93 of 265 (35%) |
+
+**Most quiet posts were read soon.** For this, we looked only at the quiet posts that the lead agent received, over the whole 26 hours. It read half of them within about two minutes, because something else woke it. But 7 waited 15 minutes or longer, and one of those more than three hours.
+
+**What we did**
+
+- **The rule starts from the reader now.** A post may be quiet only if nobody would do anything differently by knowing it now. The old rule asked if a post can wait, and the sender can't always know that.
+- **The board has a safety net.** If a quiet post to an agent is still unread after 15 minutes, the board wakes the agent once, for everything that's waiting. "Quiet" now means "not right now", and never "maybe never".
+
+**What went wrong on the way**
+
+- **Our first count told the wrong story.** We compared one evening with the next, and quiet posts seemed to have grown from 12% to 41% for everyone. Split at the minute of the change, the share rose from 11% to 79% for the orchestrator, and only from 26% to 30% for all other posts. One of the other agents had sent half of its posts quietly even before.
+- **The first test of the safety net proved nothing.** It compared hundreds of random steps with the rule, and all of them matched. Then we let it count how often a quiet post had woken somebody. In the first run, the answer was never. Now the test makes sure that it happens.
+
+**Limits:** it's one team and about one day, and only the posts to and from one agent. The numbers show what happened after the change, and not for certain why. We don't know when each agent read the new line. We also haven't measured yet what the new rule changes, or how many wakes the safety net adds.
+
+**What we'd do again**
+
+- After changing a guide, look a few hours later at what the agents do differently. They follow it more literally than people would.
+- Split the numbers at the moment of the change, and not by the time of day.
+- If a rule can be forgotten and that hurts, let the tool catch it.
+
 ## A script that reads the board without losing posts
 
 *December 2026. How to use it is in [BOARD.md](../template/BOARD.md#use-the-board-helper).*
@@ -205,7 +276,6 @@ We also broke the script on purpose, in 43 ways. In the end, the tests noticed a
 **Limits**
 
 - One real test isn't a track record.
-- When we wrote this, a person still archived the Codex thread. We found no documented non-interactive command for archiving a cloud thread. A first try with the interactive one worked, so a script may take that over later.
 - We tested a broken connection to the server only with stand-ins.
 - Sessions from before this change have other titles, so a person has to decide about them.
 - The script knows only the projects on the same board server. It can't see if a session is also used somewhere else.

@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
 import {
-  closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync,
+  closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync,
 } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { AGENT_IDS, validProject } from "../src/rules.mjs";
+import { AGENT_IDS, validProject, validZone } from "../src/rules.mjs";
 import { retryDelayMs } from "./retry-after.mjs";
 import {
   canRetryCodex, pollBoard, pollStateFile, prepareCursorWake, prepareWake, validateConfig, webhook,
@@ -16,10 +16,13 @@ export const BACKOFF_MS = 30_000;
 const MINUTE = 60_000;
 export const CODEX_BUSY_STALE_MS = 30 * MINUTE;
 export const CURSOR_BUSY_STALE_MS = 30 * MINUTE;
+export const CODEX_ACTIVE_ALERT_MS = 60 * MINUTE;
 export const BUDGET_HOLD_ALERT_MS = 15 * MINUTE;
 const RECEIPT_WAIT = 5 * MINUTE;
 const SLOW_RETRY = 15 * MINUTE;
 const MAX_PER_HOUR = 20;
+// A refused wake costs nothing, but each try starts the CLI. So there are about as many as wakes allowed.
+export const CODEX_ACTIVE_RETRY = 60 * MINUTE / MAX_PER_HOUR;
 const MAX_POLL_FAILURES = 5;
 // EX_CONFIG: fatal configuration problems exit with 78 so systemd (RestartPreventExitStatus=78)
 // does not restart-loop until the configuration is fixed.
@@ -36,7 +39,7 @@ const codes = new Set([
   "board_read_failed", "board_unreachable", "board_poll_failed", "invalid_response", "invalid_wake",
   "wake_failed", "webhook_failed", "poll_failure_limit",
   "cursor_id_mismatch", "cursor_auth_blocked", "cursor_pin_terminal", "session_id_changed",
-  "wake_budget_held", "wake_spaced",
+  "wake_budget_held", "wake_spaced", "poller_inactive", "unknown_error",
 ]);
 
 // Never serialize a caught exception, URL, CLI transcript or response body.
@@ -116,7 +119,10 @@ function pendingEntry(target, time) {
 function reserveAttempt(target, previous, started) {
   const attempts = (previous?.attempts ?? 0) + 1;
   const entry = {
-    ...(previous ?? pendingEntry(target, started)), attempts, check: target.agent_id === "codex",
+    ...(previous ?? pendingEntry(target, started)), attempts,
+    // While the same thread keeps refusing, an unclear try needs no check: if it's still working, it refuses the
+    // next one, too. After news from Codex, the count is 0 and the normal check applies again.
+    check: target.agent_id === "codex" && !previous?.deferCount,
     nextAt: started + (attempts >= MAX_ATTEMPTS ? SLOW_RETRY : RECEIPT_WAIT),
     alertAt: attempts === MAX_ATTEMPTS && !previous?.alerted ? started + RECEIPT_WAIT : undefined,
   };
@@ -125,25 +131,34 @@ function reserveAttempt(target, previous, started) {
   return entry;
 }
 
-function deferCursor(entry, result, finished) {
+function deferWake(target, entry, { outcome, retryAfter }, finished) {
   // Release the crash-safe reservation, including any third-attempt deadline.
   entry.attempts--;
   delete entry.alertAt;
-  entry.deferredSince ??= finished;
+  // News from Codex resets the count, and the hour until the alarm starts with the next refusal.
+  if (!entry.deferCount) entry.deferredSince = finished;
   entry.deferCount ??= 0;
-  const delay = result.outcome === "busy" ? BACKOFF_MS
-    : retryDelayMs(result.retryAfter, entry.deferCount, finished);
+  let delay = outcome === "busy" ? BACKOFF_MS : retryDelayMs(retryAfter, entry.deferCount, finished);
+  if (target.agent_id === "codex") {
+    // Codex often reports idle just before it ends. So try again soon at first, then less often.
+    delay = Math.min(BACKOFF_MS * 2 ** entry.deferCount, CODEX_ACTIVE_RETRY);
+    entry.check = false; // A refusal is clear. Nothing was delivered.
+    entry.heartbeat = target.updated_at;
+  }
   entry.deferCount++;
   entry.nextAt = finished + delay;
 }
 
 function recordOutcome(target, entry, outcome, finished, attempted) {
   if (!attempted && (outcome !== "sent" || target.kind === "escalation")) return;
-  delete entry.deferredSince;
-  delete entry.deferCount;
-  delete entry.deferAlerted;
+  if (outcome !== "uncertain" || !entry.deferCount) {
+    delete entry.deferredSince;
+    delete entry.deferCount;
+    delete entry.deferAlerted;
+    delete entry.heartbeat;
+  }
   delete entry.terminalPin;
-  entry.check = outcome === "uncertain" && entry.session_id === target.session_id;
+  entry.check = outcome === "uncertain" && entry.check;
   entry.done = outcome === "sent" && target.kind !== "targeted";
   entry.failedAt = outcome === "failed" ? finished : undefined;
   if (entry.done) delete entry.alertAt;
@@ -248,6 +263,15 @@ export function createPoller({
         changed = true;
       }
       const session = target.session_id ?? null;
+      if (target.agent_id === "codex" && entry.deferredSince != null
+        && (entry.session_id !== session || entry.heartbeat !== target.updated_at)) {
+        // Any news from Codex ends the wait. Compare its own times, because the clocks can differ.
+        entry.deferredSince = entry.nextAt = now();
+        entry.deferCount = 0;
+        entry.heartbeat = target.updated_at;
+        delete entry.deferAlerted;
+        changed = true;
+      }
       if (entry.session_id !== session) {
         // A session is a destination, not proof of delivery. Keep the tuple's
         // deadlines and spend, even when a heartbeat changes the destination.
@@ -283,19 +307,24 @@ export function createPoller({
 
   const holdExpired = entry => entry.heldSince != null && !entry.holdAlerted
     && now() - entry.heldSince >= BUDGET_HOLD_ALERT_MS;
-  const deferralExpired = entry => entry.deferredSince != null && !entry.deferAlerted
-    && now() - entry.deferredSince >= CURSOR_BUSY_STALE_MS;
-  const alertDue = entry => entry && !entry.done
-    && (entry.alertAt <= now() || holdExpired(entry) || deferralExpired(entry));
+  // For Codex, only right after a refusal. When a try is due, its result comes first.
+  const deferralExpired = (target, entry) => entry.deferredSince != null && !entry.deferAlerted
+    && (target.agent_id === "codex" ? entry.nextAt > now() && now() - entry.deferredSince >= CODEX_ACTIVE_ALERT_MS
+      : now() - entry.deferredSince >= CURSOR_BUSY_STALE_MS);
+  function alertDue(target) {
+    const entry = state[key(target)];
+    return entry && !entry.done
+      && (entry.alertAt <= now() || holdExpired(entry) || deferralExpired(target, entry));
+  }
 
   async function alert(target) {
+    if (!alertDue(target)) return;
     const entry = state[key(target)];
-    if (!alertDue(entry)) return;
     // A previous failure alert must not mask a later prolonged hold or deferral.
     // Persist each one-shot decision before contacting CoS, even across restarts.
     const held = holdExpired(entry);
     if (held) entry.holdAlerted = true;
-    if (deferralExpired(entry)) entry.deferAlerted = true;
+    if (deferralExpired(target, entry)) entry.deferAlerted = true;
     delete entry.alertAt;
     entry.alerted = true;
     save();
@@ -494,7 +523,7 @@ export function createPoller({
     for (const [t, entry] of entries) {
       if (state[key(t)] !== entry) continue;
       if (deferred) {
-        if (attempted.has(t)) deferCursor(entry, result, finished);
+        if (attempted.has(t)) deferWake(t, entry, result ?? { outcome }, finished);
         continue;
       }
       recordOutcome(t, entry, outcome, finished, attempted.has(t));
@@ -517,7 +546,7 @@ export function createPoller({
         delete state[key(t)].cursorMismatch;
         save();
       }
-      if (alertDue(state[key(t)])) yield t;
+      if (alertDue(t)) yield t;
     }
   }
 
@@ -631,10 +660,11 @@ async function main(argv, env) {
     });
     // Read the atomically replaced snapshot without taking the poller's lock.
     const state = loadState(file, { readOnly: true });
+    if (data) { // A 429 confirms board liveness, but carries no feed to validate.
+      const { failed } = pendingWakes(data);
+      if (failed.size) throw Object.assign(new Error("board_poll_failed"), { project_id: [...failed][0] });
+    }
     if (Object.keys(state).some(id => isWakeKey(id) && state[id]?.heldSince != null)) throw new Error("wake_budget_held");
-    if (!data) return; // A 429 confirms board liveness, but carries no feed to validate.
-    const { failed } = pendingWakes(data);
-    if (failed.size) throw Object.assign(new Error("board_poll_failed"), { project_id: [...failed][0] });
     return;
   }
   const store = openState(file);
@@ -668,8 +698,75 @@ async function main(argv, env) {
   await cycle();
 }
 
+// Only the timer writes this file. Never touch the running poller's attempt history.
+async function healthAlarm(env, error) {
+  if (!env.COS_WEBHOOK_URL || !env.COS_WEBHOOK_SECRET || env.HEALTH_ALERTS === "0"
+    || !validZone(env.TRUST_ZONE)) return;
+  const file = join(env.STATE_DIRECTORY, "health-alert.json");
+  const code = error && failure(error).code;
+  const held = code === "wake_budget_held";
+  if ((!error || held) && !existsSync(file)) return;
+  let state = loadState(file);
+  const save = () => {
+    writeFileSync(file + ".tmp", JSON.stringify(state), { mode: 0o600, flush: true });
+    renameSync(file + ".tmp", file);
+  };
+  if (!codes.has(state.code) || state.code === "wake_budget_held" || !Number.isSafeInteger(state.since)) state = {};
+  if (!error || held) {
+    // A budget hold is neither a zone outage nor proof of recovery.
+    if (!state.confirmed) return existsSync(file) && unlinkSync(file);
+    delete state.inactiveSince;
+    const recovered = !held && state.passing;
+    state.passing = !held;
+    if (!recovered) return save();
+    await webhook({ kind: "poller_recovered", since: state.since, code: state.code }, { env });
+    return unlinkSync(file);
+  }
+  if (!state.code) {
+    state = { code, since: Date.now() };
+    return save();
+  }
+  state.passing = false;
+  // A stopped service takes priority after two consecutive inactive checks,
+  // even if a board outage was already reported. Never downgrade mid-outage.
+  if (code === "poller_inactive" && state.code !== code) {
+    if (Number.isSafeInteger(state.inactiveSince)) state = { code, since: state.inactiveSince };
+    else state.inactiveSince = Date.now();
+  } else {
+    delete state.inactiveSince;
+    if (!state.confirmed && state.code === "poller_inactive") state.code = code;
+  }
+  state.confirmed = true;
+  save();
+  if (state.sent) return;
+  await webhook({ kind: "poller_down", since: state.since, code: state.code }, { env });
+  state.sent = true;
+  save();
+}
+
+async function run(argv, env) {
+  if (!argv.includes("--health") || !env.POLLER_UNIT) return main(argv, env);
+  let problem;
+  try {
+    // A healthy board still answers when the service that sends wakes has stopped.
+    const unit = spawnSync("systemctl", ["is-active", "--quiet", "--", env.POLLER_UNIT], {
+      timeout: 5000, stdio: "ignore", env: { PATH: env.PATH },
+    });
+    if (unit.status !== 0) throw new Error("poller_inactive");
+    await main(argv, env);
+  } catch (error) {
+    problem = error;
+  }
+  try {
+    await healthAlarm(env, problem);
+  } catch (error) {
+    logEvent("health_alert_failed", undefined, undefined, failure(error));
+  }
+  if (problem) throw problem;
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  main(process.argv.slice(2), process.env).catch(error => {
+  run(process.argv.slice(2), process.env).catch(error => {
     logEvent("poller_failed", undefined, undefined, failure(error));
     process.exitCode = exitStatus(error);
   });

@@ -22,3 +22,9 @@ dist/
 .codex/
 
 /private/
+!/.claude/rules/
+/.claude/rules/*
+!/.claude/rules/board.md
+!/template/.claude/rules/
+/template/.claude/rules/*
+!/template/.claude/rules/board.md

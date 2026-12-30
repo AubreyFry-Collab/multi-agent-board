@@ -420,7 +420,7 @@ case $command in
     call POST /agents/heartbeat "{\"status\":\"$2\"}" && [[ $code == 200 ]] || failed ''
     # shellcheck disable=SC2016
     field '"\(.agent_id) is \(.status)", if (.open_tasks | type) == "array" then
-      "Still open for you: \(.open_tasks_total). If one of them is finished, reply to it with --done, for example together with --no-wake. One that you claimed is finished with board_complete:",
+      "Still open for you: \(.open_tasks_total). If one of them is finished, reply to it with --done. If the result is already reported, add --no-wake. One that you claimed is finished with board_complete:",
       (.open_tasks[] | "  #\(.id)" + (if .to == "operator" then ", your question to the operator" else ", \(.status)" end) + ": "
         + (.title // "without a title" | gsub("[\\p{Cc}\\p{Cf}\\s]+"; " "))) else empty end' ;;
   *) usage ;;

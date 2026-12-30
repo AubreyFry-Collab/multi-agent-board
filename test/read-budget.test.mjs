@@ -632,4 +632,5 @@ test("an archived project acknowledges nothing even when its board was never mar
     }
   }
   assert.equal(await h.cursor(p, "claude1"), 1);
+  assert.deepEqual(await request("claude1", p + "/posts", { to: "all", body: "late" }, 409), { error: "project_archived" });
 });

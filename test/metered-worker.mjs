@@ -111,7 +111,8 @@ export class ProjectBoard extends metered(Board) {
     const pick = list => list[Math.floor(random() * list.length)];
     const status = () => pick(["idle", "idle", "busy", "offline"]);
     const grabs = [];
-    const seen = { steps: 0, targeted: 0, open_grab_offers: 0, escalations: 0 };
+    const seen = { steps: 0, targeted: 0, open_grab_offers: 0, escalations: 0, quiet: 0 };
+    this.quietWakes = 0;
     Date.now = () => now;
     try {
       for (let step = 0; step < 400; step++) {
@@ -140,8 +141,13 @@ export class ProjectBoard extends metered(Board) {
           this.finish(grab.holder, pick(["complete", "release", "release"]), grab);
         } else if (roll < 0.89 && grabs.length) {
           this.forceRelease(pick(grabs).post_id);
-        } else {
+        } else if (roll < 0.97) {
           now += Math.floor(random() * 150000);
+        } else {
+          // Only quiet posts are left for this seat, and the time goes to just before or just after they wake it.
+          while (this.read(seat, { limit: 100 }).data.has_more);
+          for (let i = 0; i < 2; i++) this.post(pick(seats), { to: seat, body: `quiet ${step} ${i}`, wake: false });
+          now += pick([-1, 0, 1, 30_000]) + 15 * 60_000;
         }
 
         const actual = { feed: this.pending(project_id), offers: this.currentOffers() };
@@ -152,6 +158,7 @@ export class ProjectBoard extends metered(Board) {
         for (const kind of ["targeted", "open_grab_offers", "escalations"]) seen[kind] += expected.feed[kind].length > 0;
         this.drain();
       }
+      seen.quiet = this.quietWakes;
       return seen;
     } finally {
       Date.now = realNow;
@@ -196,15 +203,19 @@ export class ProjectBoard extends metered(Board) {
       };
     };
     // The rule for wakes in plain words, over every post: to one agent unless it's quiet,
-    // and to all only with the switch, for everyone but its author.
+    // and to all only with the switch, for everyone but its author. If there's none of those,
+    // the oldest unread quiet post counts once it's 15 minutes old.
     const { sql } = this.ctx.storage;
     const cursors = Object.fromEntries(sql.exec("SELECT * FROM reads").toArray().map(r => [r.agent_id, r.last_read_seq]));
-    const posts = sql.exec('SELECT id, author, "to", wake FROM posts ORDER BY id').toArray();
+    const posts = sql.exec('SELECT id, author, "to", wake, created_at FROM posts ORDER BY id').toArray();
     const targeted = [...new Set([...agents.map(a => a.agent_id), "cos"])].sort().flatMap(agent_id => {
       const last_read_seq = cursors[agent_id] ?? 0;
       const newest = posts.findLast(({ id, author, to, wake }) => id > last_read_seq
         && (to === agent_id ? wake !== 0 : to === "all" && wake === 1 && author !== agent_id));
-      return newest ? [{ ...wake("targeted", agent_id, newest.id), last_read_seq }] : [];
+      const quiet = posts.find(({ id, to, wake }) => id > last_read_seq && to === agent_id && wake === 0);
+      const due = newest ?? (quiet && Date.now() - quiet.created_at >= 15 * 60_000 ? quiet : undefined);
+      if (due === quiet && due) this.quietWakes = (this.quietWakes ?? 0) + 1;
+      return due ? [{ ...wake("targeted", agent_id, due.id), last_read_seq }] : [];
     });
     const open_grab_offers = [];
     const escalations = [];

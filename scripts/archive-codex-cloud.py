@@ -15,7 +15,8 @@ from codex_pty import (COLS, ROWS, CONTROL_CODES, TUI_CLOSED, UUID, answer_queri
 # Codex repaints only the cells that changed, including the selection arrows.
 # Match the visible footer, never a substring in the thread or a past frame.
 ESCAPE = re.compile(r"\x1b(?:\[([0-?]*[ -/]*)([@-~])|(?:\]|P)([^\x07\x1b]*)(?:\x07|\x1b\\)|([78=>]))")
-STATUS = re.compile(r"GPT-[^·]+ · /workspace · .+")
+# The last part is the thread's title. A new thread doesn't have one yet.
+STATUS = re.compile(r"GPT-[^·]+ · /workspace(?: · .+)?")
 PROMPT = "› Ask Codex to do anything"
 SHORTCUTS = re.compile(r"← for agents · \? for shortcuts(?: ⚠ 1 warning · f2 to view)?")
 MENU = ["› /archive archive this session", "› /archive"]
@@ -28,8 +29,21 @@ ARCHIVED = ["This thread was archived u to unarchive",
             "u unarchive ←/esc command center ^c/q exit ^t transcript"]
 
 
+# Codex opens the thread twice. Each time, it has this long to load and to answer the keys. It needed about 2 seconds.
+ANSWER = 10
+# The overview appears before the thread is really archived. Leaving after 0.1 seconds interrupted that.
+SETTLE = 3
+# On the way out, Codex asks the terminal something first and gets no answer.
+LEAVE = 5
+# All of that has to fit into the 40 seconds for one thread in swarm-clear.mjs and swarm-delete.sh.
+
+
 class UnknownScreen(Exception):
     pass
+
+
+class Unconfirmed(Exception):
+    """Carries one fixed word that says where it stopped."""
 
 
 class ThreadGone(Exception):
@@ -201,7 +215,7 @@ def wait_for(fd, screen, expected, deadline, loading=None):
             # Never interpret a line in a transcript, an HTTP error or a timeout as absence.
             if loading and len(startup) < 256 and startup.rstrip(b"\r\n") == b"Error: thread not found: " + loading.encode("ascii"):
                 return "gone"
-            raise ValueError("closed")
+            raise Unconfirmed("closed")
         if data:
             received = True
             if loading:
@@ -226,9 +240,17 @@ def wait_for(fd, screen, expected, deadline, loading=None):
     raise TimeoutError()
 
 
+def settle(fd):
+    # Only read. The overview highlights a different thread, so nothing may be typed here.
+    end = time.monotonic() + SETTLE
+    while (left := end - time.monotonic()) > 0:
+        if read_some(fd, left) is None:
+            raise Unconfirmed("closed")
+
+
 def leave(pid, fd, thread, verify):
     os.write(fd, b"\x03")
-    end = time.monotonic() + 2
+    end = time.monotonic() + LEAVE
     tail = b""
     while time.monotonic() < end:
         data = read_some(fd, 0.1)
@@ -251,9 +273,8 @@ def leave(pid, fd, thread, verify):
     return False
 
 
-def resume(command, verify, deadline):
-    if time.monotonic() >= deadline:
-        raise TimeoutError()
+def resume(command, verify):
+    deadline = time.monotonic() + ANSWER
     pid, fd = open_terminal(command, dict(os.environ))
     leaving = False
     try:
@@ -268,19 +289,21 @@ def resume(command, verify, deadline):
                         raise ThreadGone()
                     break
                 time.sleep(0.01)
-            raise ValueError("unconfirmed exit")
+            raise Unconfirmed("exit")
         if initial == "ready":
             if verify:
-                raise ValueError("still active")
+                raise Unconfirmed("active")
             for key, view in [(b"/archive", "menu"), (b"\r", "no"), (b"\x1b[B", "yes"), (b"\r", "overview")]:
                 if os.write(fd, key) != len(key):
                     raise ValueError("short write")
                 wait_for(fd, screen, {view}, min(deadline, time.monotonic() + 2))
             # The overview highlights a DIFFERENT thread. No more input, even
             # terminal query replies, except the single interrupt in leave().
+            leaving = True
+            settle(fd)
         leaving = True
         if not leave(pid, fd, command[-1], initial == "archived"):
-            raise ValueError("unconfirmed exit")
+            raise Unconfirmed("exit")
         return initial == "archived"
     finally:
         if not leaving:
@@ -318,13 +341,14 @@ def archive(thread):
         print("old", version)
         return False
     command = [os.path.abspath(codex), "resume", "--cloud", thread]
-    deadline = time.monotonic() + 15
     try:
-        return resume(command, False, deadline) or resume(command, True, deadline)
+        return resume(command, False) or resume(command, True)
     except UnknownScreen:
         print("screen", version)
     except TimeoutError:
         print("timeout", version)
+    except Unconfirmed as reason:
+        print(reason, version)
     return False
 
 

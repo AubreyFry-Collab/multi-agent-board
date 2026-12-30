@@ -1,8 +1,7 @@
 [Unit]
-Description=Check authenticated project board poll for %i
+Description=Check board and poller health for %i and notify CoS of outages
 Wants=network-online.target
 After=network-online.target
-# OnFailure=agent-board-alert@%i.service
 
 [Service]
 Type=oneshot
@@ -12,8 +11,7 @@ StateDirectory=agent-board/%i
 StateDirectoryMode=0700
 Environment=HOME=/var/lib/agent-board/%i
 EnvironmentFile=/etc/agent-board/%i.env
-# GET /api/poll with TOKEN_POLLER kept out of the command line.
-ExecStart=/usr/bin/env TRUST_ZONE=%i node scripts/poller.mjs --health
+ExecStart=/usr/bin/env POLLER_UNIT=agent-board-poller@%i.service TRUST_ZONE=%i node scripts/poller.mjs --health
 UMask=0077
 NoNewPrivileges=true
 PrivateTmp=true

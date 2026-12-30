@@ -2,7 +2,6 @@
 Description=Project board wake poller for %i
 Wants=network-online.target
 After=network-online.target
-# OnFailure=agent-board-alert@%i.service
 
 [Service]
 Type=simple

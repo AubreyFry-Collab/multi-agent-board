@@ -183,7 +183,8 @@ test("rejected REST and MCP writes never reach either Durable Object", async t =
   } };
   assert.equal((await call(post)).status, 201);
   assert.equal((await call(mcp)).status, 200);
-  assert.deepEqual(objects, ["REGISTRY", "BOARD", "REGISTRY", "BOARD"]);
+  // The second write already knows where the board is.
+  assert.deepEqual(objects, ["REGISTRY", "BOARD", "BOARD"]);
   objects.length = 0;
   for (let n = 2; n < 1200; n++) assert.equal((await call({ role: "codex", path: "/api/zone" })).status, 200);
   assert.equal((await call(post)).status, 429);

@@ -129,33 +129,93 @@ describe("the wake switch, repeated posts and opening several posts", () => {
     assert.deepEqual(await feed(), { claude1: 3, cos: 3, cursor: 3 });
   });
 
-  test("with the real poller, quiet posts change no wake and no retry, and never start one", async () => {
+  test("a quiet post that's still unread after 15 minutes wakes its agent, for everything that's waiting", async () => {
+    const b = await create();
+    const feed = async () => Object.fromEntries((await request("poller", "/api/poll")).targeted
+      .filter(w => w.project_id === b.id).map(w => [w.agent_id, w.max_post_seq]));
+    await b.send("codex", "claude2", { wake: false });
+    await b.send("codex", "cos", { wake: false });
+    await b.send("codex", "all");
+    await b.elapse(14 * MINUTE);
+    await b.send("codex", "claude2", { wake: false });
+    assert.deepEqual(await feed(), {});
+    // Also cos, which isn't registered. The post to all stays quiet for good.
+    await b.elapse(MINUTE);
+    assert.deepEqual(await feed(), { claude2: 1, cos: 2 });
+    // The oldest one decides, so the next quiet post is no new wake.
+    await b.elapse(20 * MINUTE);
+    assert.deepEqual(await feed(), { claude2: 1, cos: 2 });
+    // A normal post takes over, and after it is read, only what the agent hasn't seen counts.
+    await b.send("codex", "claude2");
+    await b.send("codex", "claude2", { wake: false });
+    assert.deepEqual(await feed(), { claude2: 5, cos: 2 });
+    await b.read("claude2", "?ack=false");
+    assert.deepEqual(await feed(), { claude2: 5, cos: 2 });
+    await b.read("claude2", "?limit=5");
+    await b.read("cos");
+    assert.deepEqual(await feed(), {});
+    await b.elapse(15 * MINUTE);
+    assert.deepEqual(await feed(), { claude2: 6 });
+    await b.read("claude2");
+    assert.deepEqual(await feed(), {});
+    // An announcement counts like a normal post.
+    await b.send("codex", "cursor", { wake: false });
+    await b.elapse(15 * MINUTE);
+    await b.send("cursor", "all", { wake: true });
+    assert.deepEqual(await feed(), { claude1: 8, claude2: 8, codex: 8, cos: 8, cursor: 7 });
+  });
+
+  // The real poller for one project, with a clock of its own. The board's clock is moved with elapse.
+  function realPoller(b) {
+    let time = Date.now();
+    const start = time, log = [], state = {};
+    const poller = createPoller({
+      env: {
+        BOARD_URL: `https://${crypto.randomUUID()}.invalid`, TOKEN_POLLER: crypto.randomUUID(), TRUST_ZONE: "zone-a",
+        CLAUDE_CONFIG_DIR_ACCT2: "/accounts/two",
+      },
+      state, now: () => time, log: (event, agent) => { if (event !== "sent") log.push([event, agent]); },
+      fetchImpl: async url => {
+        const data = await request("poller", url.pathname);
+        return Response.json({ ...data, targeted: data.targeted.filter(w => w.project_id === b.id), open_grab_offers: [], escalations: [] });
+      },
+      run: async () => {
+        log.push(["wake", (time - start) / MINUTE]);
+        return { code: 0 };
+      },
+    });
+    return { log, state, minutes: async n => { for (let i = 0; i < n * 4; i++) { await poller.tick(); time += MINUTE / 4; } } };
+  }
+
+  test("with the real poller, quiet posts that have waited long enough make one wake together", async () => {
+    const b = await create();
+    const { log, state, minutes } = realPoller(b);
+    for (let i = 0; i < 3; i++) {
+      await b.send("codex", "claude2", { wake: false });
+      await b.elapse(5 * MINUTE);
+      await minutes(1);
+    }
+    assert.deepEqual(log, [["wake", 2]], "one wake, when the first post has waited 15 minutes");
+    // The other two get old enough, too, and a normal post arrives. The wake is already on its way.
+    await b.elapse(15 * MINUTE);
+    await b.send("codex", "claude2");
+    await minutes(1);
+    assert.equal(log.length, 1);
+    await b.read("claude2");
+    await minutes(30);
+    assert.equal(log.length, 1);
+    assert.deepEqual(Object.keys(state), ["rates"]);
+  });
+
+  test("with the real poller, quiet posts change no wake and no retry, as long as they are fresh", async () => {
     // The same hour twice: once as it is, once with quiet posts in every gap.
     async function run(quiet) {
       const b = await create();
       const fyi = async () => { if (quiet) await b.send("codex", "claude2", { wake: false }); };
-      let time = Date.now();
-      const start = time, log = [], state = {};
-      const poller = createPoller({
-        env: {
-          BOARD_URL: `https://${crypto.randomUUID()}.invalid`, TOKEN_POLLER: crypto.randomUUID(), TRUST_ZONE: "zone-a",
-          CLAUDE_CONFIG_DIR_ACCT2: "/accounts/two",
-        },
-        state, now: () => time, log: (event, agent) => { if (event !== "sent") log.push([event, agent]); },
-        fetchImpl: async url => {
-          const data = await request("poller", url.pathname);
-          return Response.json({ ...data, targeted: data.targeted.filter(w => w.project_id === b.id), open_grab_offers: [], escalations: [] });
-        },
-        run: async () => {
-          log.push(["wake", (time - start) / MINUTE]);
-          return { code: 0 };
-        },
-      });
-      const minutes = async n => { for (let i = 0; i < n * 4; i++) { await poller.tick(); time += MINUTE / 4; } };
-
+      const { log, state, minutes } = realPoller(b);
       await fyi();
       await minutes(10);
-      assert.deepEqual(log, [], "a quiet post alone wakes nobody");
+      assert.deepEqual(log, [], "a fresh quiet post alone wakes nobody");
       await b.send("codex", "claude2");
       await fyi();
       await minutes(3);

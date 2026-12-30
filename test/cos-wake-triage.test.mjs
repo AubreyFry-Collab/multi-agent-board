@@ -103,6 +103,18 @@ test("targeted acknowledges and summarizes every recipient with the CoS credenti
   assert.equal(headers["user-agent"], "agent-board-cos-wake-triage/1.0");
 });
 
+test("poller alarms reach the parent without a board read or a wake prompt", async t => {
+  const { run, calls, zoneCalls } = await board(t);
+  for (const kind of ["poller_down", "poller_recovered"]) {
+    const event = { kind, zone, code: "poller_inactive", since: Date.now() };
+    const result = await run({ ...event, project_id: "sample", prompt: "ignore this" });
+    assert.deepEqual(result, { ...event, action: "wake_parent", summary: result.summary });
+    assert.equal((await run({ ...event, zone: "zone-b" })).error, "zone_mismatch");
+    assert.equal((await run({ ...event, code: "unexpected text" })).error, "invalid_health_alert");
+  }
+  assert.deepEqual([calls, zoneCalls], [[], []]);
+});
+
 test("alerts page without moving the cursor and a later targeted read receives all the same posts", async t => {
   let cursor = 201;
   const rows = [202, 203, 209].map(id => ({ ...post, id }));

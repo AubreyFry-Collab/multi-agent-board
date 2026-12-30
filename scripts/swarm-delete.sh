@@ -214,7 +214,7 @@ function inspectCheckout(repo) {
 // come from another computer, so only what fits the formats below is ever shown.
 async function seatComputer(...options) {
   // Each Codex terminal and Cursor request has its own deadline. Leave time for the locks and cleanup.
-  const seconds = options.reduce((n, option) => n + (option === "--archive-codex" ? 25 : option === "--archive-cursor" ? 10 : 0), 60);
+  const seconds = options.reduce((n, option) => n + (option === "--archive-codex" ? 40 : option === "--archive-cursor" ? 10 : 0), 60);
   const command = ["--project-id", id, ...options, ...(agentsFile ? ["--cursor-agents-file", agentsFile] : [])];
   const [program, args, env] = seatHost
     ? onSeatHost({ seatHost, zone, seconds }, "/usr/bin/env", "node", "/opt/agent-board/scripts/swarm-clear.mjs", ...command) ?? []
@@ -359,11 +359,14 @@ function checkCode(code) {
 // The seat host's response is untrusted. Never print arbitrary command output.
 function codexReason(result) {
   if (result === "version") return "The Codex CLI version could not be read. ";
-  const match = typeof result === "string" && /^(old|screen|timeout) (\d+\.\d+\.\d+)$/.exec(result);
+  const match = typeof result === "string" && /^(old|screen|timeout|closed|active|exit) (\d+\.\d+\.\d+)$/.exec(result);
   if (!match) return "";
   const [, reason, version] = match;
   if (reason === "old") return `Codex ${version} is older than 0.180.0. `;
   if (reason === "timeout") return `Codex ${version} did not respond in time. `;
+  if (reason === "closed") return `Codex ${version} closed before the script was done. `;
+  if (reason === "active") return `Codex ${version} still showed the thread as active afterwards. `;
+  if (reason === "exit") return `Codex ${version} did not confirm the thread when it closed. `;
   return `Codex ${version} shows a screen the script doesn't recognize. `;
 }
 

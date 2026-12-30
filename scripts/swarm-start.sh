@@ -83,6 +83,8 @@ account_collaborator=${config[4]} default_name=${config[5]} default_email=${conf
 read -ra token_envs <<<"${config[7]}"
 declare -A saved=([claude1]=${config[8]} [claude2]=${config[9]} [codex]=${config[10]} [cursor]=${config[11]})
 private_template=${config[12]}
+config_path=${BOARD_PRIVATE_CONFIG:-}
+if [[ -n $config_path && $config_path != /* ]]; then config_path=$PWD/$config_path; fi
 # An account can have a default collaborator with push access, for example so Cursor
 # Cloud Agents running under that login can reach the private repository.
 if [[ -z $collaborator && -n $account_collaborator ]]; then
@@ -139,8 +141,11 @@ elif [[ $gh == false && ( $seats_only == true || $existing_repo == true ) ]]; th
   missing+=('gh or GH_TOKEN (required to clone the repository)')
 fi
 if [[ $seats_only == false ]]; then
-  for file in BOARD.md BRAIN.md AGENTS.md CLAUDE.md; do
+  for file in BOARD.md BRAIN.md AGENTS.md CLAUDE.md .claude/settings.json .claude/rules/board.md scripts/{board.sh,after-summary.py,handover.sh}; do
     [[ -f $root/template/$file ]] || missing+=("template/$file (update the agent-board checkout)")
+  done
+  for file in install-board.py legacy-templates.json; do
+    [[ -f $scripts/$file ]] || missing+=("scripts/$file")
   done
 fi
 if (( ${#claude[@]} )); then need claude; need tmux; fi
@@ -153,6 +158,7 @@ if [[ $codex == true ]]; then
   # Without one, Codex picks its saved default environment, which can belong to another zone.
   [[ -n $codex_env ]] || missing+=("CODEX_CLOUD_ENV_ID or --env (the zone's Codex Cloud environment)")
 fi
+if [[ $codex == false && $seats_only == false ]]; then need python3; fi
 if (( ${#seats[@]} )); then need flock; fi
 if (( ${#missing[@]} )); then
   printf -v list '%s, ' "${missing[@]}"
@@ -256,7 +262,7 @@ list_files() (
   cd -- "$1" 2>/dev/null || exit 0
   for file in **; do
     # Local Claude settings must never travel with the shared hooks.
-    [[ $file != .claude/* || $file == .claude/settings.json ]] || continue
+    [[ $file != .claude/* || $file == .claude/settings.json || $file == .claude/rules/board.md ]] || continue
     [[ ! -f $file || -L $file ]] || printf '%s\n' "$file"
   done
 )
@@ -363,14 +369,8 @@ if [[ $created == true ]]; then
   gh api -X PATCH "repos/$repo" -f default_branch=main >/dev/null 2>&1 ||
     echo "Warning: could not confirm main as the default branch of $repo" >&2
 fi
-if [[ $existing_repo == true && ! -e BOARD.md && ! -L BOARD.md ]]; then
-  copy_doc BOARD.md
-fi
-[[ ! -L BOARD.md && -f BOARD.md ]] || fail 'Expected a regular, non-symlink BOARD.md'
-
-board_keys=(BOARD_URL TRUST_ZONE PROJECT_ID CONNECTOR_NAME PROJECT_NAME REPO_FULL_NAME)
-board_files=(BOARD.md)
 if [[ $seats_only == true ]]; then
+  [[ ! -L BOARD.md && -f BOARD.md ]] || fail 'Expected a regular, non-symlink BOARD.md'
   board=$(<BOARD.md)
   [[ ! $board =~ \{\{[A-Z_]+\}\} ]] ||
     fail "BOARD.md still has the placeholder ${BASH_REMATCH[0]}. Finish onboarding or update the checkout first"
@@ -390,43 +390,20 @@ if [[ $seats_only == true ]]; then
   board_name=$'\nPROJECT_NAME=([^\n\r]+)'
   if [[ -z $name && $board =~ $board_name ]]; then PROJECT_NAME=${BASH_REMATCH[1]}; fi
 fi
-if [[ $existing_repo == true ]]; then
-  # Refuse a configured board before adding other files or inviting a collaborator.
-  board=$(<BOARD.md)
-  for key in "${board_keys[@]}"; do
-    [[ $board == *"{{$key}}"* ]] || fail "BOARD.md is missing template placeholder {{$key}}"
+if [[ $seats_only == false ]]; then
+  # The installer never receives the admin token. It prints only its fixed
+  # relative paths on stdout. Do not invite or register on a partial plan.
+  for key in BOARD_URL TRUST_ZONE PROJECT_ID CONNECTOR_NAME PROJECT_NAME REPO_FULL_NAME; do
+    [[ ${!key} != *"$TOKEN_ADMIN"* ]] || fail 'Refusing to write an admin credential'
   done
-  docs=(BRAIN.md AGENTS.md CLAUDE.md)
-  # The account rules AGENTS.md and BOARD.md refer to, when this checkout has them.
-  [[ ! -f $private_template/ACCOUNTS.md ]] || docs+=(ACCOUNTS.md)
-  for file in "${docs[@]}"; do
-    if [[ ! -e $file && ! -L $file ]]; then
-      if [[ $file == BRAIN.md && -f .project/PROJECT-BRAIN.md ]]; then
-        # BOARD.md links to BRAIN.md, so point it at the live brain, not a blank template.
-        printf '# BRAIN.md\n\nThis repository keeps its project brain in [`%s`](%s).\n' \
-          .project/PROJECT-BRAIN.md .project/PROJECT-BRAIN.md >"$file"
-      else
-        copy_doc "$file"
-      fi
-      board_files+=("$file")
-    fi
-  done
-  # BOARD.md also has every call by hand, so a repository can do without the board helper. Never replace
-  # another script of that name, and never write through a link to another folder.
-  helper=scripts/board.sh ignored=0
-  # Git says 1 if it would take the file, and 128 if scripts/ is a submodule.
-  git check-ignore -q -- "$helper" 2>/dev/null || ignored=$?
-  if [[ $ignored != 1 || -L scripts || -e $helper || -L $helper || ( -e scripts && ! -d scripts ) ]]; then
-    [[ -f $helper && $(<"$helper") == "$(<"$root/template/$helper")" ]] ||
-      echo "Warning: ${repo} has no room for the board helper ${helper}, so it was left out. Agents use the REST calls in BOARD.md" >&2
-  else
-    copy_doc "$helper"
-    board_files+=("$helper")
+  installed=$(BOARD_PRIVATE_CONFIG="${config_path:-}" python3 -I -B "$scripts/install-board.py" --onboard --apply --paths) || exit 1
+  mapfile -t board_files <<<"$installed"
+  if [[ $existing_repo == true ]]; then
+    ignored=$(git check-ignore -- "${board_files[@]}") || [[ $? == 1 ]] || fail 'Could not check ignored files'
+    [[ -z $ignored ]] || fail "Ignored by Git: $ignored"
+    GIT_TERMINAL_PROMPT=0 git "${git_auth[@]}" push --dry-run origin HEAD >/dev/null 2>&1 ||
+      fail 'No push access'
   fi
-  ignored=$(git check-ignore -- "${board_files[@]}" || true)
-  [[ -z $ignored ]] || fail "Ignored by Git: $ignored"
-  GIT_TERMINAL_PROMPT=0 git "${git_auth[@]}" push --dry-run origin HEAD >/dev/null 2>&1 ||
-    fail 'No push access'
 fi
 
 # Best effort: never fails the spin-up, and re-inviting an existing collaborator is harmless.
@@ -476,20 +453,8 @@ share_repo() {
   done
 }
 register_project() {
-TOKEN_ADMIN="$TOKEN_ADMIN" node --input-type=module - "${board_keys[@]}" <<'NODE'
-import { constants, readFileSync, writeFileSync } from "node:fs";
+TOKEN_ADMIN="$TOKEN_ADMIN" node --input-type=module <<'NODE'
 const env = process.env;
-const keys = process.argv.slice(2);
-const source = readFileSync("BOARD.md", "utf8");
-if (keys.some(key => !source.includes("{{" + key + "}}") || /[\r\n]/.test(env[key]))) {
-  console.error("Missing template placeholder or invalid substitution");
-  process.exit(1);
-}
-const content = source.replace(/{{([A-Z_]+)}}/g, (match, key) => keys.includes(key) ? env[key] : match);
-if (content.includes(env.TOKEN_ADMIN)) {
-  console.error("Refusing to write an admin credential");
-  process.exit(1);
-}
 const response = await fetch(new URL("/api/projects", env.BOARD_URL), {
   method: "POST", redirect: "error", signal: AbortSignal.timeout(15000),
   headers: { "content-type": "application/json", authorization: "Bearer " + env.TOKEN_ADMIN },
@@ -499,7 +464,6 @@ if (!response?.ok) {
   console.error("Project registration failed");
   process.exit(1);
 }
-writeFileSync("BOARD.md", content, { flag: constants.O_WRONLY | constants.O_TRUNC | constants.O_NOFOLLOW });
 NODE
 }
 

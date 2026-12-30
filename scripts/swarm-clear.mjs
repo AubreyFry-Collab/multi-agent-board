@@ -74,12 +74,12 @@ function archiveCodex(thread) {
   const script = join(import.meta.dirname, "archive-codex-cloud.py");
   const result = spawnSync("python3", ["-B", script, thread], {
     env: { HOME, PATH, LANG, USER, XDG_CONFIG_HOME, CODEX_HOME }, cwd: HOME,
-    stdio: ["ignore", "pipe", "ignore"], encoding: "utf8", maxBuffer: 256, timeout: 25_000, killSignal: "SIGKILL",
+    stdio: ["ignore", "pipe", "ignore"], encoding: "utf8", maxBuffer: 256, timeout: 40_000, killSignal: "SIGKILL",
   });
   if (result.status === 0) return "yes";
   if (result.status === 3) return "gone";
   const reason = result.stdout?.trim();
-  return result.status === 1 && /^(?:version|(?:old|screen|timeout) \d+\.\d+\.\d+)$/.test(reason) ? reason : "no";
+  return result.status === 1 && /^(?:version|(?:old|screen|timeout|closed|active|exit) \d+\.\d+\.\d+)$/.test(reason) ? reason : "no";
 }
 
 async function main() {

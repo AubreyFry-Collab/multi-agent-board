@@ -559,7 +559,7 @@ describe("swarm-delete and what a project leaves behind", { concurrency: 4, time
     g.saveBoard();
     writeFileSync(join(g.home, "scenario"), "wrong");
     const result = await g.remove("--leftovers", ...CONFIRM);
-    assert.ok(result.output.includes(`Codex archive not confirmed. A person has to check https://chatgpt.com/local/${session.codex}`), result.output);
+    assert.ok(result.output.includes(`Codex archive not confirmed. Codex 0.180.0 did not confirm the thread when it closed. A person has to check https://chatgpt.com/local/${session.codex}`), result.output);
     assert.equal(readFileSync(join(g.home, "calls"), "utf8"), (session.codex + "\n").repeat(2));
     assert.doesNotMatch(result.output, /Archived the Codex/);
     g.cleared();
@@ -660,6 +660,9 @@ describe("swarm-delete and what a project leaves behind", { concurrency: 4, time
   test("the report explains unexpected screens and unsupported versions without forwarding CLI output", async t => {
     for (const [scenario, reason] of [
       ["changed", "Codex 0.181.0 shows a screen the script doesn't recognize."],
+      ["verify", "Codex 0.180.0 still showed the thread as active afterwards."],
+      ["no-close", "Codex 0.180.0 did not confirm the thread when it closed."],
+      ["crash", "Codex 0.180.0 closed before the script was done."],
       ["old", "Codex 0.99.9 is older than 0.180.0."],
       ["invalid", "The Codex CLI version could not be read."],
     ]) {
@@ -669,7 +672,7 @@ describe("swarm-delete and what a project leaves behind", { concurrency: 4, time
       assert.equal(done.status, 0, done.output);
       assert.ok(done.output.includes(`Codex archive not confirmed. ${reason} A person has to check https://chatgpt.com/local/${session.codex}`), done.output);
       assert.doesNotMatch(done.output, /Archived the Codex thread/);
-      assert.equal(existsSync(join(f.home, "calls")), scenario === "changed");
+      assert.equal(existsSync(join(f.home, "calls")), !["old", "invalid"].includes(scenario));
     }
   });
 
@@ -810,6 +813,8 @@ if Path("gone-" + thread).exists() or case == "missing-other":
     print("Error: thread not found: " + (thread if case != "missing-other" else "another"))
     sys.exit(1)
 again = Path("calls").read_text().splitlines().count(thread) == 2
+if case == "patient":
+    time.sleep(7.5)
 tty.setraw(0)
 log = open("keys", "ab", buffering=0)
 
@@ -828,14 +833,16 @@ def stop():
 
 idle = "\033]7501;state=idle\007"
 prompt = "› Ask Codex to do anything"
-bar = "GPT-6.3 Astra high · /workspace · 99% left"
+bar = "GPT-6.3 Astra high · /workspace" + {"untitled": "", "folder": "/other"}.get(case, " · Its title")
+if case == "home":
+    bar = "GPT-6.3 Astra high · ~"
 if case == "slow":
     paint(["loading Resuming session…", prompt, bar])
     if select.select([0], [], [], 0.35)[0]:
         key()
         sys.exit(2)
 if again or case == "already":
-    if case == "verify":
+    if case == "verify" or Path("interrupted").exists():
         paint([idle, "This thread was archived", prompt, bar])
         stop()
     paint([idle + "Session ID: " + thread, "This thread was archived       u to unarchive",
@@ -876,7 +883,16 @@ for step, frame, keys in zip(["ready", "menu", "no", "yes", "overview"], frames,
     if case == "early" and step == "menu":
         paint(["Command Center", *frame, "\033[6n"])
         stop()
-    if frame:
+    if step == "overview":
+        # The thread is archived only after a moment. A key before that interrupts it, also an answer to a late question.
+        paint(frame)
+        time.sleep(0.3)
+        os.write(1, b"\033[6n")
+        if select.select([0], [], [], 1.7)[0]:
+            Path("interrupted").touch()
+        if case == "crash":
+            sys.exit(1)
+    elif frame:
         paint(frame)
     else:
         # Only the selected markers change. Split the cursor move between writes.
@@ -886,23 +902,40 @@ for step, frame, keys in zip(["ready", "menu", "no", "yes", "overview"], frames,
     for byte in keys:
         if key() != bytes([byte]):
             sys.exit(4)
+if case in ("asks", "patient"):
+    time.sleep(3)
+if case == "stays":
+    time.sleep(30)
 `;
 
+// "patient" is slow at every step, but never too slow for one. In all, it takes more than 20 seconds.
 describe("Codex archive with a stand-in terminal", { concurrency: 8 }, () => {
+  test("both passes at their slowest fit into the time for one thread", () => {
+    const script = readFileSync("scripts/archive-codex-cloud.py", "utf8");
+    const [answer, settle, leave, version] = [/^ANSWER = (\d+)$/m, /^SETTLE = (\d+)$/m, /^LEAVE = (\d+)$/m, /timeout=(\d+), check=True/]
+      .map(pattern => Number(script.match(pattern)[1]));
+    const outer = [["scripts/swarm-clear.mjs", /maxBuffer: 256, timeout: (\d+)_000/], ["scripts/swarm-delete.sh", /"--archive-codex" \? (\d+) :/]]
+      .map(([file, pattern]) => Number(readFileSync(file, "utf8").match(pattern)[1]));
+    assert.ok(version + answer + settle + leave + answer + leave < Math.min(...outer));
+    assert.equal(outer[0], outer[1]);
+  });
+
   const action = "/archive\r\x1b[B\r", quit = "\x03";
-  const screen = "screen 0.180.0\n";
+  const [screen, closed, exit] = ["screen", "closed", "exit"].map(reason => reason + " 0.180.0\n");
   for (const [scenario, expected, success = false, diagnostic = ""] of [
     ["normal", action + quit + quit, true], ["slow", action + quit + quit, true], ["already", quit, true],
     ["later", action + quit + quit, true], ["major", action + quit + quit, true],
     ["old", "", false, "old 0.99.9\n"], ["invalid", "", false, "version\n"],
     ["changed", "/archive\r" + quit, false, "screen 0.181.0\n"],
     ["silent", "/archive" + quit, false, "timeout 0.180.0\n"], ["unreadable", "/archive" + quit, false, screen],
-    ["missing-other", ""], ["load", quit, false, screen], ["ready", quit, false, screen],
+    ["missing-other", "", false, closed], ["load", quit, false, screen], ["ready", quit, false, screen],
     ["menu", "/archive" + quit, false, screen], ["early", "/archive" + quit, false, screen],
     ["no", "/archive\r" + quit, false, screen], ["yes", "/archive\r\x1b[B" + quit, false, screen],
     ["overview", action + quit, false, screen],
-    ["wrong", action + quit + quit], ["verify", action + quit + quit], ["missing", action + quit + quit],
-    ["no-close", action + quit + quit],
+    ["untitled", action + quit + quit, true], ["folder", quit, false, screen], ["home", quit, false, screen],
+    ["asks", action + quit + quit, true], ["patient", action + quit + quit, true], ["stays", action + quit, false, exit], ["crash", action, false, closed],
+    ["wrong", action + quit + quit, false, exit], ["missing", action + quit + quit, false, exit],
+    ["no-close", action + quit + quit, false, exit], ["verify", action + quit + quit, false, "active 0.180.0\n"],
   ]) {
     test(scenario, async t => {
       const dir = mkdtempSync(join(tmpdir(), "terminal-"));
@@ -911,11 +944,11 @@ describe("Codex archive with a stand-in terminal", { concurrency: 8 }, () => {
       writeFileSync(join(dir, "codex"), standIn, { mode: 0o700 });
       const result = await new Promise(done => execFile("/usr/bin/python3",
         ["-B", resolve("scripts/archive-codex-cloud.py"), session.codex],
-        { cwd: dir, env: { PATH: dir, HOME: dir }, timeout: 24000 }, (error, stdout, stderr) =>
+        { cwd: dir, env: { PATH: dir, HOME: dir }, timeout: 40000 }, (error, stdout, stderr) =>
           done({ code: error?.code ?? 0, stdout, stderr })));
       const read = name => existsSync(join(dir, name)) ? readFileSync(join(dir, name), "utf8") : "";
       assert.equal(read("keys"), expected);
-      assert.equal(read("calls"), (session.codex + "\n").repeat(scenario === "missing-other" ? 1 : expected.split(quit).length - 1));
+      assert.equal(read("calls"), (session.codex + "\n").repeat(Math.max(1, expected.split(quit).length - 1) * !["old", "invalid"].includes(scenario)));
       assert.deepEqual(result, { code: success ? 0 : 1, stdout: diagnostic, stderr: "" });
     });
   }

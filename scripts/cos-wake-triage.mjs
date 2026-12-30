@@ -27,6 +27,8 @@ function zoneEnvPath(zone, env = process.env) {
   return join(dir, zone + ".env");
 }
 const alerts = new Map([
+  ["poller_down", "Poller health check keeps failing."],
+  ["poller_recovered", "Poller health check is passing again."],
   ["escalation", "Board escalation requires attention."],
   ["undeliverable", "An agent wake could not be delivered."],
   ["session_id_changed", "An agent's registered session changed."],
@@ -221,6 +223,14 @@ function selectSummaries(posts, mentions, wakeSeq) {
 
 async function triage(event, env, zone) {
   const { kind, project_id, agent_id } = event;
+  if (kind === "poller_down" || kind === "poller_recovered") {
+    if (event.zone !== zone) return triageError("zone_mismatch", kind);
+    const { code, since } = event;
+    if (typeof code !== "string" || !/^[a-z_]{1,50}$/.test(code) || !Number.isSafeInteger(since)) {
+      return triageError("invalid_health_alert", kind);
+    }
+    return { action: "wake_parent", kind, summary: alerts.get(kind), code, since };
+  }
   const context = {
     project_id: validProject(project_id) ? project_id : undefined,
     agent_id: scalar(agent_id), max_post_seq: scalar(event.max_post_seq),
