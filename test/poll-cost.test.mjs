@@ -76,10 +76,13 @@ test("idle polling and empty agent reads stay flat through 10,000 posts and a Wo
     const idle = await poll([id]);
     assertIdle(idle);
     assert.equal(rows(idle.registry), 1);
+    // From the second read on, the Worker knows where the board is and asks the registry for nothing.
+    await request("claude1", p + "/posts");
     const read = await measure([id], () => request("claude1", p + "/posts"));
+    assert.deepEqual(read.registry, []);
     assert.deepEqual(read.data, { posts: [], has_more: false, last_read_seq: size, offers: [], offers_more: 0 });
     assert.equal(read.written, 0);
-    assert.ok(read.read <= 4, `empty board_read read ${read.read} rows`);
+    assert.ok(read.read <= 3, `empty board_read read ${read.read} rows`);
 
     // Going busy -> idle still visits the finished grabs to schedule new slots.
     // Bound that separate write path to one read per grab plus fixed overhead.
@@ -132,12 +135,13 @@ test("the poll uses bounded index searches for both statuses, newest directed po
   }
   check("status = 'open'", 3, /SEARCH posts USING INDEX by_status \(to=\? AND status=\?\)/);
   check("status = 'claimed'", 3, /SEARCH posts USING INDEX by_status .*lease_expires_at<\?/);
-  check("MAX(p.id)", 3 * seats.length + 1, /SEARCH p USING COVERING INDEX by_wake \(to=\? AND wake=\? AND id>\?\)/);
+  // Newest post, oldest quiet one and cursor for each seat, however many posts there are.
+  check("MAX(p.id)", 4 * seats.length + 1, /SEARCH p USING COVERING INDEX by_wake \(to=\? AND wake=\? AND id>\?\)/);
   check("FROM offers", 4, /SEARCH offers USING INDEX .*post_id/);
 });
 
 test("quiet posts and announcements that everyone has read cost a poll nothing, however many there are", async t => {
-  const { request, create, measure, poll } = await harness(fn => t.after(fn));
+  const { request, call, create, measure, poll } = await harness(fn => t.after(fn));
   const p = await create("quiet", 1000);
   const { read: idle } = await poll(["quiet"]);
   let n = 0;
@@ -147,8 +151,14 @@ test("quiet posts and announcements that everyone has read cost a poll nothing, 
   };
 
   for (let i = 0; i < 120; i++) await post("claude1", "codex", false);
-  assertIdle(await poll(["quiet"]));
-  assert.equal((await poll(["quiet"])).read, idle);
+  // Somebody has unread posts, so each seat costs one lookup of its oldest quiet post. The number of them doesn't matter.
+  const waiting = await poll(["quiet"]);
+  assert.deepEqual(waiting.data.targeted, []);
+  assert.ok(waiting.read <= idle + seats.length + 1, `with quiet posts waiting, a poll read ${waiting.read} rows`);
+  await call("elapse", { id: "quiet", ms: 15 * 60_000 });
+  const due = await poll(["quiet"]);
+  assert.deepEqual(due.data.targeted.map(w => [w.agent_id, w.max_post_seq]), [["codex", 1001]]);
+  assert.ok(due.read <= waiting.read + 2 * seats.length, `with a quiet post that wakes, a poll read ${due.read} rows`);
   // The author's last post is looked for in a fixed number of posts, however many others have posted.
   const send = await measure(["quiet"], () => post("cursor", "codex", false));
   assert.ok(send.read <= 85, `a post read ${send.read} rows`);
@@ -167,7 +177,7 @@ test("quiet posts and announcements that everyone has read cost a poll nothing, 
   assert.equal(announced.at(-1) - announced[0], 19);
   await readAll();
   assert.equal((await poll(["quiet"])).read, idle + 1);
-  t.diagnostic(`idle ${idle}, 120 quiet posts waiting ${idle}, first announcement ${announced[0]}, all read ${idle + 1}, a post ${send.read}`);
+  t.diagnostic(`idle ${idle}, 120 quiet posts waiting ${waiting.read}, one of them due ${due.read}, first announcement ${announced[0]}, all read ${idle + 1}, a post ${send.read}`);
 });
 
 test("busy polling excludes a live claim and restores the offer in post order when its lease lapses", async t => {
@@ -184,7 +194,7 @@ test("busy polling excludes a live claim and restores the offer in post order wh
   assert.deepEqual(busy.data.targeted.map(w => w.agent_id), ["claude1", "cos", "cursor"]);
   assert.deepEqual(busy.data.open_grab_offers.map(w => w.post_id), open);
   assert.deepEqual(busy.data.escalations, []);
-  assert.ok(busy.read <= 52, `busy poll read ${busy.read} rows`);
+  assert.ok(busy.read <= 57, `busy poll read ${busy.read} rows`);
 
   const later = await post("any");
   await call("elapse", { id: "busy", ms: 601000 });
@@ -273,5 +283,7 @@ test("poll feeds and all offers match the original queries after every step of t
     for (const kind of ["targeted", "open_grab_offers", "escalations"]) {
       assert.ok(result[kind] > 50, `seed ${seed} only reached ${kind} on ${result[kind]} steps`);
     }
+    t.diagnostic(`seed ${seed}: ${result.quiet} wakes by a quiet post`);
+    assert.ok(result.quiet > 5, `seed ${seed} only reached ${result.quiet} wakes by a quiet post`);
   }
 });

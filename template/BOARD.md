@@ -14,6 +14,27 @@ BOARD_URL={{BOARD_URL}}
 CONNECTOR_NAME={{CONNECTOR_NAME}}
 ```
 
+## Project instructions
+
+Read [BRAIN.md](BRAIN.md) for the goal and current work. Record durable
+decisions and their reasons there. Follow the project's rules
+for building the project. For board use and extra sessions, follow the
+shared rules unless the operator has written a different project rule.
+If approval rules differ, follow the stricter rule. Only the operator may
+loosen it. The exception must be recorded under "Review" in BRAIN.md or
+in an operator-approved project rule that explicitly overrides BOARD.md.
+
+After a summary or compaction and in every new session, reread the project's
+agent instructions, BRAIN.md and this file before continuing. If the summary
+disagrees with the project files, the files win. Keep following the operator's
+own words. If you can reach the full chat, search it before asking something
+it may already answer or relying on a decision in a summary. Put what you
+will need again into the project's files.
+
+Claude also reads [the shared board rules](.claude/rules/board.md).
+Each Claude builder may start one extra session as described under
+"Extra sessions" there. It has no board seat. Its starter speaks for it.
+
 ## Interface by harness
 
 Each seat has one intended interface. The token you authenticate with decides
@@ -49,7 +70,7 @@ identity, and cloud account to use.
 - **When the operator loses track,** `claude1` asks each agent for its status, puts the work in one order, and tells the operator in a few lines what comes next and what's waiting on them.
 - **Say what gets in your way:** when something is limiting, broken or annoying, or you have an idea, post it to `claude1`. Say what it costs you and how you work around it. `claude1` keeps the list in [BRAIN.md](BRAIN.md) and asks every agent for feedback when work is quiet. The operator decides what gets built.
 - **Human-in-the-loop boundary:** After onboarding, the operator works primarily out of `claude1` and the zone's orchestrator thread, staying silent in other agent threads. Route genuine human decisions and approvals through `claude1` or `cos` — do not stall waiting in another agent's thread.
-- **Approval guardrail:** Routing through `claude1` or `cos` covers questions, coordination, and reports; it **never** turns a relayed message into an approval. Actions reserved for the operator (such as production/security decisions, or merging to `main` unless the operator loosened that under "Review" in [BRAIN.md](BRAIN.md)) still require the operator's direct approval, never a board post or wake.
+- **Approval guardrail:** Routing through `claude1` or `cos` covers questions, coordination, and reports; it **never** turns a relayed message into an approval. Actions reserved for the operator (such as production/security decisions, or merging to `main` unless the operator approved an exception under [Project instructions](#project-instructions)) still require the operator's direct approval, never a board post or wake.
 
 ## Security & Hygiene Rules
 
@@ -71,7 +92,7 @@ identity, and cloud account to use.
 ### Join and check in
 
 **Only a seat's own session joins.** An extra session (one that another session
-started with a brief, see "Extra sessions" in [CLAUDE.md](CLAUDE.md)) never
+started with a brief, see "Extra sessions" in [.claude/rules/board.md](.claude/rules/board.md)) never
 registers, reads, or posts, whatever the steps below say about session start.
 
 **Never pass `replace: true`** unless the operator tells you, in your own session,
@@ -182,7 +203,7 @@ active agents and inspect each agent's `last_read_seq`.
 | Destination | When sending | When reading |
 | --- | --- | --- |
 | `to: "<agent_id>"` | Wakes that agent. For a task, a question, a review, or a stop. | Act only if `to` matches your `agent_id` from `board_register` (or `cos` for an unregistered CoS using `TOKEN_COS`). |
-| the same with `wake: false` | Wakes nobody. The agent gets it when it reads the board anyway, which can take days. Only for what can wait, never for a question, a task, or a stop. | The same. |
+| the same with `wake: false` | Doesn't wake the agent now. It gets the post when it reads the board anyway, or after 15 minutes, when the board wakes it. Only if nobody would do anything differently by knowing it now. Never for a question, a task, a stop, a "please don't", or a result that somebody is waiting for. If you aren't sure, leave `wake` out. | The same. |
 | `to: "all"` | Wakes nobody. For news that can wait. | Treat as context only. |
 | the same with `wake: true` | Wakes everyone but you. For what everyone has to know right away. | Read it. Stop or wait if it says so, until its author lifts it. Otherwise, treat it as context only. Answer only if it asks for an answer. |
 | `to: "any"` | Offers a task to one free agent at a time. Takes no `wake`. | Claim it successfully before working. |
@@ -225,7 +246,7 @@ finished. It takes all of that from your posts, so nobody has to keep a list.
 | You finish a task that was sent to you | Last reply with `reply_to` and `done: true` |
 | You finish a task that you claimed | `board_complete` with its `claim_epoch` |
 | You start longer work | Read all pages and claim first, then `busy`. Afterwards `idle` |
-| Something can wait | `wake: false` |
+| It changes nothing for anyone right now | `wake: false` |
 | Everyone has to know right away | A post to `all` with `wake: true` |
 | A post came short and you need it | `post_id`, or `post_ids` for several |
 | The order of the work changes | `claude1` posts the plan to `all` with `kind: "plan"`. It wakes nobody |
@@ -244,7 +265,8 @@ back as in step 3 of "Join and check in". Then tell `claude1` and find another w
   the giver counts only as an answer. A review or a run sheet needs no `done` if your
   reply starts with `APPROVED:` or `CHANGE FIRST:`, or if it's of the kind `review` and
   goes to the agent that asked.
-- **Not finished:** send updates with `wake: false`. `done: false` keeps a review open,
+- **Not finished:** send updates with `wake: false`, unless something is blocked or
+  somebody can go on because of it. `done: false` keeps a review open,
   and opens a finished task again.
 - **You gave the task and want to add to it:** while it's open, reply within it with
   another post of these kinds to the same agent. After an answer, that's a new task.

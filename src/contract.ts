@@ -122,4 +122,5 @@ export function reply<T extends object>(data: T, status = 200) {
   return { data, status };
 }
 export const error = (status: number, error: string) => reply({ error }, status);
-export type Reply = ReturnType<typeof reply> & { allow?: string };
+// archived is only for the Worker and never leaves it. A read says with it if its board is still active.
+export type Reply = ReturnType<typeof reply> & { allow?: string; archived?: boolean | "purged" };

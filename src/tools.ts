@@ -8,6 +8,50 @@ export function registry(env: Env) {
 
 type Board = ReturnType<Env["BOARD"]["getByName"]>;
 type Context = { env: Env; identity: Identity };
+
+// Where the active boards are. A board never moves, so remembering its address saves most calls a request to the
+// registry. Kept in this copy of the Worker's memory only, and never for long, so that no mistake lasts.
+const addresses = new Map<string, { board_name: string; until: number }>();
+const rememberMs = 5 * 60_000, maxAddresses = 1000;
+
+// Runs a call on the project's board, once at most. A write is refused by an archived board itself.
+async function onBoard({ env, identity }: Context, id: string, writes: boolean, run: (board: Board, active: boolean) => Promise<Reply>): Promise<Reply> {
+  let place = addresses.get(id);
+  const remembered = place !== undefined && place.until > Date.now();
+  if (!remembered) {
+    // Each lookup gets a place of its own, and a newer one replaces it. So a late answer can't bring an old
+    // address back.
+    if (addresses.size >= maxAddresses) addresses.clear();
+    addresses.set(id, place = { board_name: "", until: 0 });
+  }
+  const board = remembered ? { ...place!, status: "active" } : await registry(env).lookup(id);
+  if (!board) return error(404, "project_not_found");
+  const active = board.status === "active";
+  if (writes && !active) return error(409, "project_archived");
+  const answer = await run(env.BOARD.getByName(board.board_name), active);
+  const refused = (answer.data as { error?: string }).error === "project_archived";
+  if (writes ? !refused : answer.archived === false) {
+    if (active && !remembered && addresses.get(id) === place) {
+      addresses.set(id, { board_name: board.board_name, until: Date.now() + rememberMs });
+    }
+    return answer;
+  }
+  // The board is archived. Or it still runs an older version, for example during an update, and doesn't say. A
+  // deleted board looks empty, and a new project can have the same ID. So ask the registry what's there now.
+  if (addresses.get(id) === place) addresses.delete(id);
+  const now = await registry(env).lookup(id);
+  const same = now?.board_name === board.board_name;
+  // While a project is being deleted, its board is empty before the registry knows. An agent would take that for
+  // "nothing new". The admin has to see it, to be able to finish a deletion that stopped halfway.
+  if (!now || (same && answer.archived === "purged" && isAgent(identity))) return error(404, "project_not_found");
+  if (same) return answer;
+  // This call was meant for a board that's gone. Its post numbers mean something else on the new one.
+  return reply({
+    error: "project_replaced",
+    hint: "This project was deleted and created again. Its posts start at 1 again. Register again, then read without since_seq.",
+  }, 409);
+}
+
 const defaultOfferBytes = Math.floor(readLimits.defaultBytes / 8);
 
 function mutation<S extends z.ZodObject<{ project_id: z.ZodString }>>(
@@ -23,11 +67,7 @@ function mutation<S extends z.ZodObject<{ project_id: z.ZodString }>>(
         const badSession = parsed.error.issues.some(issue => issue.path[0] === "session_id");
         return error(400, badSession ? "invalid_session_id" : "invalid_arguments");
       }
-      const id = parsed.data.project_id;
-      const board = await registry(env).lookup(id);
-      if (!board) return error(404, "project_not_found");
-      if (board.status !== "active") return error(409, "project_archived");
-      return run(env.BOARD.getByName(board.board_name), identity, parsed.data);
+      return onBoard({ env, identity }, parsed.data.project_id, true, board => run(board, identity, parsed.data));
     },
   };
 }
@@ -48,13 +88,10 @@ export const tools = {
   board_list_agents: {
     schema: schemas.board_list_agents,
     description: "List registered agents and their read positions.",
-    async call({ env }: Context, raw: unknown) {
+    async call(context: Context, raw: unknown) {
       const parsed = schemas.board_list_agents.safeParse(raw);
       if (!parsed.success) return error(400, "invalid_arguments");
-      const id = parsed.data.project_id;
-      const board = await registry(env).lookup(id);
-      if (!board) return error(404, "project_not_found");
-      return env.BOARD.getByName(board.board_name).listAgents();
+      return onBoard(context, parsed.data.project_id, false, board => board.listAgents());
     },
   },
   board_post: mutation(schemas.board_post, "Post to one agent, all (broadcast), or any (open for claim)."
@@ -80,22 +117,20 @@ export const tools = {
       if (!parsed.success) return error(400, "invalid_arguments");
       const { project_id, ack, post_id, post_ids, max_bytes } = parsed.data;
       if (identity === "poller" && ack !== false) return error(403, "ack_false_required");
-      const board = await registry(env).lookup(project_id);
-      if (!board) return error(404, "project_not_found");
-      const stub = env.BOARD.getByName(board.board_name);
-      if (post_id !== undefined) {
-        // One post, whole and on its own. Without a reader the board moves no cursor and
-        // lists no offers. Post IDs have no gaps, but a post that is not there must not
-        // turn into the next one.
-        const { posts } = (await stub.read(null, { project_id, since_seq: post_id - 1, limit: 1 })).data;
-        return posts[0]?.id === post_id ? reply({ posts }) : error(404, "post_not_found");
-      }
-      if (post_ids !== undefined) return stub.open(post_ids, max_bytes);
       const reader = isAgent(identity) ? identity : null;
-      // An archived board acknowledges nothing, whichever way the caller asks.
-      const active = board.status === "active";
-      const args = active ? parsed.data : { ...parsed.data, ack: false, ack_through: undefined };
-      return stub.read(reader, args, active);
+      return onBoard({ env, identity }, project_id, false, async (board, active) => {
+        if (post_id !== undefined) {
+          // One post, whole and on its own. Without a reader the board moves no cursor and
+          // lists no offers. Post IDs have no gaps, but a post that is not there must not
+          // turn into the next one.
+          const { data: { posts }, archived } = await board.read(null, { project_id, since_seq: post_id - 1, limit: 1 });
+          return { ...(posts[0]?.id === post_id ? reply({ posts }) : error(404, "post_not_found")), archived };
+        }
+        if (post_ids !== undefined) return board.open(post_ids, max_bytes);
+        // An archived board acknowledges nothing, whichever way the caller asks.
+        const args = active ? parsed.data : { ...parsed.data, ack: false, ack_through: undefined };
+        return board.read(reader, args, active);
+      });
     },
   },
   board_claim: mutation(schemas.board_claim, "Claim an open-grab post or renew your live lease. Keep the returned claim_epoch.",

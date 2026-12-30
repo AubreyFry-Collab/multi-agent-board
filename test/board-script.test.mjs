@@ -331,6 +331,8 @@ describe("the board helper", () => {
     await request("admin", b.path + "/archive", {});
     await request("admin", `${b.path}?confirm=${project}`, undefined, 200, "DELETE");
     await request("admin", "/api/projects", { project_id: project }, 201);
+    // The Worker still remembers the old board, so the first call stops, and the script shows and saves nothing.
+    b.fails(["wake"], /the board says project_replaced\. Nothing was marked as read/);
     await request("codex", b.path + "/agents", { harness: "codex", session_id: crypto.randomUUID(), status: "idle" });
     for (let i = 1; i < 3; i++) await b.post("claude1", "codex", `New ${i} ` + "w".repeat(15000));
     assert.equal(b.run(["wake"], { FAULT: "kill ack_through" }).signal, "SIGKILL");
@@ -629,7 +631,7 @@ describe("the board helper", () => {
     assert.match(b.ok(["reply", String(task), ...files]), new RegExp(`Task #${task} is answered now`));
     const question = /#(\d+) to operator/.exec(b.ok(["post", "--to", "operator", ...files]))[1];
     assert.equal(b.ok(["status", "idle"]), `codex is idle
-Still open for you: 3. If one of them is finished, reply to it with --done, for example together with --no-wake. One that you claimed is finished with board_complete:
+Still open for you: 3. If one of them is finished, reply to it with --done. If the result is already reported, add --no-wake. One that you claimed is finished with board_complete:
   #${second}, open: without a title
   #${question}, your question to the operator: Built
   #${task}, answered: Build the page

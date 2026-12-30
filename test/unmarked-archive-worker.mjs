@@ -4,10 +4,21 @@
 import worker, { ProjectBoard as Board } from "../src/index.ts";
 export { ProjectRegistry } from "../src/index.ts";
 
+const now = Date.now;
+let later = 0;
+Date.now = () => now() + later;
+
 export class ProjectBoard extends Board {
   archive() {
     return { data: { ok: true }, status: 200 };
   }
 }
 
-export default worker;
+export default {
+  async fetch(request, env) {
+    const response = await worker.fetch(request, env);
+    // Such a project was archived long ago, so no copy of the Worker still remembers it as active.
+    if (new URL(request.url).pathname.endsWith("/archive")) later = 5 * 60_000;
+    return response;
+  },
+};

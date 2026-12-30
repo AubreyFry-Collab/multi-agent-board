@@ -8,7 +8,7 @@ import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import {
-  BACKOFF_MS, BUDGET_HOLD_ALERT_MS, CODEX_BUSY_STALE_MS, CURSOR_BUSY_STALE_MS,
+  BACKOFF_MS, BUDGET_HOLD_ALERT_MS, CODEX_ACTIVE_ALERT_MS, CODEX_ACTIVE_RETRY, CODEX_BUSY_STALE_MS, CURSOR_BUSY_STALE_MS,
   EXIT_CONFIG, MAX_ATTEMPTS, createPoller, logEvent, openState, pendingWakes,
 } from "../scripts/poller.mjs";
 import { execute, FIXED_WAKE, validateConfig, wake } from "../scripts/wake.mjs";
@@ -659,13 +659,14 @@ function simulation(current, { code = 0, config = env, state = {}, status = 204,
     log: (event, agent, attempt, details) => sim.logs.push({ event, agent, attempt, ...details }),
     async run(command, args) {
       sim.calls.push({ command, args, time: sim.time });
-      return { code: sim.code };
+      return { code: sim.code, output: sim.output };
     },
     async fetchImpl(url, options) {
       if (url.href === env.COS_WEBHOOK_URL) {
         sim.alerts.push(JSON.parse(options.body));
         return new Response(null, { status });
       }
+      if (sim.agent && url.pathname.endsWith("/sample/agents")) return Response.json({ agents: [sim.agent] });
       assert.equal(url.pathname, "/api/poll");
       return Response.json(sim.current);
     },
@@ -1343,6 +1344,144 @@ test("health authenticates GET /api/poll, checks the zone and partial failures, 
   }
 });
 
+function healthTimer(t) {
+  const file = statePath(t), dir = dirname(file), alarm = join(dir, "health-alert.json");
+  const config = { POLLER_UNIT: "poller.service", STATE_DIRECTORY: dir, PATH: dir, POLL_STATE_FILE: file };
+  const unit = active => writeFileSync(join(dir, "systemctl"), `#!/bin/sh
+    [ "$*" = "is-active --quiet -- poller.service" ] && [ -z "$TOKEN_POLLER$COS_WEBHOOK_SECRET" ] || exit 2
+    exit ${active ? 0 : 3}
+  `, { mode: 0o700 });
+  const run = (status, hookStatus = 204, overrides = {}, data = feed()) => {
+    const result = cli(t, ["--health"], `
+      globalThis.fetch = async (url, options) => {
+        if (url.pathname === "/api/poll") return Response.json(${JSON.stringify(data)});
+        if (url.pathname !== "/hook") process.exit(98);
+        const h = options.headers;
+        console.log(JSON.stringify({ body: options.body, timestamp: h["X-Board-Timestamp"],
+          signature: h["X-Board-Signature"] }));
+        return new Response(null, { status: ${hookStatus} });
+      };
+    `, { ...config, ...overrides });
+    assert.equal(result.status, status);
+    return result.logs;
+  };
+  return { file, alarm, run, unit };
+}
+
+test("the health timer reports sustained outages and recovery across runs, retrying failed webhooks", t => {
+  const { file, alarm, run, unit } = healthTimer(t);
+  const event = (logs, kind) => {
+    assert.equal(logs.filter(x => x.body).length, 1);
+    const { body, timestamp, signature } = logs.find(x => x.body);
+    assert.equal(signature, "sha256=" + createHmac("sha256", env.COS_WEBHOOK_SECRET)
+      .update(timestamp + "." + body).digest("hex"));
+    assert.deepEqual(JSON.parse(body), { kind, zone: env.TRUST_ZONE, code: "poller_inactive", since });
+  };
+  unit(false);
+  for (const overrides of [{ HEALTH_ALERTS: "0" }, { COS_WEBHOOK_URL: undefined }, { COS_WEBHOOK_SECRET: undefined }]) {
+    assert.equal(run(1, 204, overrides).length, 1);
+    assert.ok(!existsSync(alarm));
+  }
+  assert.equal(run(1).length, 1);
+  unit(true);
+  assert.deepEqual(run(0), []);
+  assert.ok(!existsSync(alarm));
+  unit(false);
+  assert.equal(run(1).length, 1);
+  const { since } = JSON.parse(readFileSync(alarm));
+  assert.ok(Number.isSafeInteger(since));
+  const failed = run(1, 503);
+  assert.equal(failed[1].event, "health_alert_failed");
+  event(failed, "poller_down");
+  event(run(1), "poller_down");
+  assert.equal(run(1).length, 1);
+  unit(true);
+  assert.deepEqual(run(0), []);
+  event(run(0, 503), "poller_recovered");
+  event(run(0), "poller_recovered");
+  assert.deepEqual(run(0), []);
+  assert.ok(!existsSync(alarm) && !existsSync(file));
+
+  // If the receiver was also down, send only the current status once it comes back.
+  unit(false);
+  assert.equal(run(1).length, 1);
+  const outage = JSON.parse(run(1, 503)[0].body);
+  unit(true);
+  assert.deepEqual(run(0), []);
+  assert.deepEqual(JSON.parse(run(0)[0].body), { ...outage, kind: "poller_recovered" });
+  assert.deepEqual(run(0), []);
+});
+
+test("a failing board keeps its exit code and cannot contribute text to the alarm", t => {
+  const { run, unit } = healthTimer(t);
+  unit(true);
+  const bad = () => run(EXIT_CONFIG, 204, {}, { trust_zone: "wrong", body: untrusted });
+  assert.equal(bad().length, 1);
+  const logs = bad();
+  const event = JSON.parse(logs[0].body);
+  assert.deepEqual(event, { kind: "poller_down", zone: env.TRUST_ZONE, code: "zone_mismatch", since: event.since });
+  assert.equal(logs[1].code, "zone_mismatch");
+});
+
+test("held wakes still fail health, never signal outage or recovery, and cannot hide an inactive poller", t => {
+  const { file, alarm, run, unit } = healthTimer(t);
+  unit(true);
+  const held = JSON.stringify({ "sample:cursor:targeted": { heldSince: 0 } });
+  writeFileSync(file, held);
+  const check = code => assert.deepEqual(run(1).map(x => x.code), [code]);
+  check("wake_budget_held");
+  check("wake_budget_held");
+  assert.ok(!existsSync(alarm));
+  unit(false);
+  check("poller_inactive");
+  unit(true);
+  check("wake_budget_held");
+  unit(false);
+  check("poller_inactive");
+  const down = JSON.parse(run(1)[0].body);
+  assert.equal(down.kind, "poller_down");
+  assert.equal(down.code, "poller_inactive");
+  unit(true);
+  check("wake_budget_held");
+  check("wake_budget_held");
+  assert.equal(readFileSync(file, "utf8"), held);
+  writeFileSync(file, "{}");
+  assert.deepEqual(run(0), []);
+  assert.deepEqual(JSON.parse(run(0)[0].body), { ...down, kind: "poller_recovered" });
+  assert.ok(!existsSync(alarm));
+});
+
+test("an existing board alarm escalates once after two inactive checks and clears after two passes", t => {
+  const { file, run, unit } = healthTimer(t);
+  const bad = () => run(1, 204, {}, { ...feed(), failed_projects: ["missing"] });
+  unit(true);
+  writeFileSync(file, JSON.stringify({ "sample:cursor:targeted": { heldSince: 0 } }));
+  assert.deepEqual(bad().map(x => x.code), ["board_poll_failed"]);
+  assert.equal(JSON.parse(bad()[0].body).code, "board_poll_failed");
+  unit(false);
+  assert.deepEqual(bad().map(x => x.code), ["poller_inactive"]);
+  unit(true);
+  assert.equal(bad().length, 1);
+  unit(false);
+  assert.equal(bad().length, 1);
+  const down = JSON.parse(bad()[0].body);
+  assert.equal(down.kind, "poller_down");
+  assert.equal(down.code, "poller_inactive");
+  assert.equal(bad().length, 1);
+  unit(true);
+  writeFileSync(file, "{}");
+  assert.deepEqual(run(0), []);
+  assert.equal(bad().length, 1);
+  assert.equal(bad().length, 1);
+  unit(false);
+  assert.equal(bad().length, 1);
+  assert.equal(bad().length, 1);
+  unit(true);
+  assert.deepEqual(run(0), []);
+  assert.deepEqual(JSON.parse(run(0)[0].body), { ...down, kind: "poller_recovered" });
+  assert.deepEqual(run(0), []);
+});
+
 test("all named Workers and both systemd templates bind the zone and isolate credentials and state", () => {
   const config = readFileSync("wrangler.toml", "utf8");
   for (const zone of ["zone-a", "zone-b", "zone-c", "zone-d"]) {
@@ -1360,7 +1499,8 @@ test("all named Workers and both systemd templates bind the zone and isolate cre
   }
   const health = unit("health@.service");
   assert.match(health, /^ExecStart=.*scripts\/poller\.mjs --health$/m);
-  assert.match(health, /OnFailure=/);
+  assert.ok(health.includes("POLLER_UNIT=agent-board-poller@%i.service"));
+  assert.match(health, /^ProtectSystem=strict$/m);
   assert.doesNotMatch(health, /CURSOR_API_KEY|-cursor\.env/);
   assert.match(unit("poller@.service"), /^EnvironmentFile=-\/etc\/agent-board\/%i-cursor\.env$/m);
   assert.match(unit("health@.timer"), /^Unit=agent-board-health@%i.service$/m);
@@ -1910,4 +2050,286 @@ test("ambiguous codex resume that returns to idle before alertAt wakes cleanly w
   assert.equal(calls, 2);
   assert.equal(alerts.length, 0);
   assert.equal(state["sample:codex:targeted"].alertAt, undefined);
+});
+
+// The real answer of codex-cli 0.180.0, all of it on stderr, with exit code 1.
+const refusal = "Error: remote thread already has an active turn\n";
+const refused = "Reading additional input from stdin. Close stdin to start the turn.\n" + refusal;
+const MINUTE = 60_000, codexKey = "sample:codex:targeted";
+
+test("only Codex's exact answer about an active turn counts as busy", async t => {
+  const outcome = (output, more) => wake(codex, { env, run: async () => ({ code: 1, signal: null, output, ...more }) });
+  assert.equal(await outcome(refused), "busy");
+  assert.equal(await outcome(refusal), "busy");
+  for (const output of [
+    "", undefined, "remote thread already has an active turn\n", "Error: remote thread already has an active turn: other\n",
+    "Error: local thread already has an active turn\n", "Warning: " + refusal, refusal.toLowerCase(),
+    refusal + "\nCaused by:\n    something else\n", refusal + "Error: thread not found\n",
+    JSON.stringify({ type: "error", message: refusal }) + "\n",
+  ]) assert.equal(await outcome(output), "failed", output);
+  // If it isn't clear what happened before, it stays a wake that may have arrived.
+  assert.equal(await outcome("gRPC: mutation outcome unknown\n" + refused), "uncertain");
+  assert.equal(await outcome(refused, { code: null, signal: "SIGKILL" }), "uncertain");
+  assert.equal(await outcome(refused, { code: 0 }), "sent");
+
+  const dir = dirname(statePath(t));
+  writeFileSync(join(dir, "codex"), `#!${process.execPath}
+    process.stderr.write(${JSON.stringify(refused)}, () => process.exit(1));
+  `, { mode: 0o700 });
+  assert.equal(await wake(codex, { env: { ...env, HOME: dir, PATH: dir } }), "busy");
+});
+
+// Codex as the poller sees it: every 15 seconds, with the state read from disk again each time.
+function codexSimulation(status, updated_at) {
+  const agent = { ...codex, body: undefined, last_read_seq: 3, status, updated_at };
+  const sim = simulation(feed(agent), { code: 1 });
+  sim.output = refused;
+  sim.agent = agent;
+  sim.time = updated_at - 15_000;
+  sim.until = async end => {
+    while (sim.time < end) {
+      for (const id of Object.keys(sim.state)) sim.state[id] = JSON.parse(JSON.stringify(sim.state[id]));
+      await sim.at(sim.time + 15_000);
+    }
+  };
+  // A new status, normally with the turn over. The board always answers with the newest one.
+  sim.news = (change, over = true) => {
+    Object.assign(agent, { updated_at: sim.time + 1 }, change);
+    if (over) Object.assign(sim, { code: 0, output: "" });
+  };
+  sim.tries = () => sim.calls.map(call => call.time / MINUTE);
+  return sim;
+}
+
+test("a long piece of work by Codex spends no attempt, raises no alarm and gets its wake right after it", async () => {
+  const sim = codexSimulation("busy", 0);
+  await sim.until(80 * MINUTE);
+  assert.deepEqual(sim.tries().slice(0, 6), [30, 30.5, 31.5, 33.5, 36.5, 39.5]);
+  assert.equal(CODEX_ACTIVE_RETRY, 3 * MINUTE);
+  const { attempts, check, alertAt, deferredSince } = sim.state[codexKey];
+  assert.deepEqual({ attempts, check, alertAt, deferredSince }, { attempts: 0, check: false, alertAt: undefined, deferredSince: 30 * MINUTE });
+  assert.deepEqual(sim.state.rates["sample:codex"], []);
+  assert.ok(sim.logs.every(line => ["deferred_busy", "busy"].includes(line.event)));
+
+  const before = sim.calls.length;
+  sim.news({ status: "idle" });
+  await sim.until(80.25 * MINUTE);
+  assert.equal(sim.calls.length, before + 1);
+  assert.equal(sim.logs.at(-1).event, "sent");
+  assert.equal(sim.state[codexKey].attempts, 1);
+  for (const name of ["deferredSince", "deferCount", "deferAlerted", "heartbeat"]) assert.equal(sim.state[codexKey][name], undefined, name);
+  assert.equal(sim.alerts.length, 0);
+});
+
+test("Codex gets its wake within three minutes, even if it never says that it's done", async () => {
+  const sim = codexSimulation("busy", 0);
+  await sim.until(50 * MINUTE);
+  Object.assign(sim, { code: 0, output: "" });
+  await sim.until(53 * MINUTE);
+  assert.equal(sim.logs.at(-1).event, "sent");
+  assert.equal(sim.alerts.length, 0);
+});
+
+test("a Codex that reports idle and is still writing gets its wake 30 seconds later", async () => {
+  const sim = codexSimulation("idle", 0);
+  await sim.until(0);
+  assert.deepEqual(sim.tries(), [0]);
+  Object.assign(sim, { code: 0, output: "" });
+  await sim.until(MINUTE);
+  assert.deepEqual(sim.tries(), [0, 0.5]);
+  assert.equal(sim.state[codexKey].attempts, 1);
+
+  // The same after a long piece of work, when the tries had already become rare.
+  const long = codexSimulation("busy", 0);
+  await long.until(50 * MINUTE);
+  long.news({ status: "idle" }, false);
+  await long.until(50.25 * MINUTE);
+  Object.assign(long, { code: 0, output: "" });
+  await long.until(52 * MINUTE);
+  assert.deepEqual(long.tries().slice(-2), [50.25, 50.75]);
+  assert.equal(long.logs.at(-1).event, "sent");
+});
+
+test("a Codex that hangs raises one alarm after an hour, and the tries go on", async () => {
+  const sim = codexSimulation("busy", 0);
+  await sim.until(90 * MINUTE - 15_000);
+  assert.equal(CODEX_ACTIVE_ALERT_MS, 60 * MINUTE);
+  assert.equal(sim.alerts.length, 0);
+  assert.ok(sim.calls.length <= 23, `${sim.calls.length} tries`);
+  await sim.until(5 * 60 * MINUTE);
+  assert.deepEqual(sim.alerts, [{ kind: "undeliverable", project_id: "sample", agent_id: "codex", max_post_seq: 10 }]);
+  assert.equal(sim.logs.filter(line => line.event === "gave_up").length, 1);
+  assert.ok(sim.time - sim.calls.at(-1).time <= CODEX_ACTIVE_RETRY);
+  assert.equal(sim.state[codexKey].attempts, 0);
+  // It showed a sign of life and then hangs again, so that's worth another alarm.
+  sim.news({ status: "idle" }, false);
+  await sim.until(sim.time + 60 * MINUTE);
+  assert.equal(sim.alerts.length, 1);
+  await sim.until(sim.time + 15_000);
+  assert.equal(sim.alerts.length, 2);
+});
+
+for (const [name, change, first] of [
+  ["a new session", { session_id: randomUUID(), updated_at: 0 }, 85.25],
+  // The clock of the board is ahead here. After busy, there's no try for 30 minutes.
+  ["a new busy", { updated_at: 85.5 * MINUTE }, 115.5],
+  ["a new idle", { status: "idle", updated_at: 86 * MINUTE }, 85.25],
+]) {
+  test(`${name} starts the hour again, and it counts from the next refusal`, async () => {
+    const sim = codexSimulation("busy", 0);
+    await sim.until(85 * MINUTE);
+    const before = sim.calls.length;
+    sim.news(change, false);
+    const alarms = () => sim.alerts.filter(alarm => alarm.kind === "undeliverable").length;
+    await sim.until((first + 60) * MINUTE - 15_000);
+    assert.deepEqual(sim.tries().slice(before, before + 3), [first, first + 0.5, first + 1.5]);
+    assert.equal(alarms(), 0);
+    await sim.until((first + 60) * MINUTE);
+    assert.equal(alarms(), 1);
+    await sim.until(400 * MINUTE);
+    assert.equal(alarms(), 1);
+  });
+}
+
+test("a new offer to a working Codex gets its own try, and other projects go on", async () => {
+  const sim = codexSimulation("idle", 0);
+  await sim.until(5 * MINUTE);
+  const before = sim.calls.length;
+  sim.current = { ...feed(sim.agent, { ...sim.agent, project_id: "other", session_id: randomUUID() }),
+    open_grab_offers: [{ ...sim.agent, kind: "open_grab_offer", max_post_seq: 12, rotation: 1 }] };
+  await sim.at(sim.time + 15_000);
+  await sim.at(sim.time + 15_000);
+  assert.equal(sim.calls.length, before + 2);
+  for (const id of ["sample:codex:12:1", "other:codex:targeted"]) assert.ok(sim.state[id].deferredSince, id);
+  Object.assign(sim, { code: 0, output: "" });
+  await sim.at(sim.time + 30_000);
+  assert.equal(sim.state["sample:codex:12:1"].done, true);
+});
+
+test("an unclear answer in the middle of a long piece of work doesn't stop the tries", async () => {
+  const sim = codexSimulation("busy", 0);
+  await sim.until(50 * MINUTE);
+  sim.output = "gRPC: mutation outcome unknown\n";
+  await sim.until(57 * MINUTE);
+  assert.deepEqual(sim.tries().slice(-2), [51.5, 56.5]);
+  const { check, attempts, deferredSince } = sim.state[codexKey];
+  assert.deepEqual({ check, attempts, deferredSince }, { check: false, attempts: 2, deferredSince: 30 * MINUTE });
+  sim.output = refused;
+  await sim.until(75 * MINUTE);
+  assert.equal(sim.alerts.length, 0);
+  Object.assign(sim, { code: 0, output: "" });
+  await sim.until(78 * MINUTE);
+  assert.equal(sim.logs.at(-1).event, "sent");
+});
+
+// A refusal applies only to the thread and the work that prompted it.
+for (const [name, change] of [["a new session", { session_id: randomUUID() }], ["a new status", { status: "idle" }]]) {
+  test(`after ${name}, an unclear wake is checked as if Codex had never refused one`, async () => {
+    const runs = [];
+    for (const earlier of [true, false]) {
+      const sim = codexSimulation("idle", 0);
+      if (earlier) await sim.until(0);
+      else sim.time = 0;
+      sim.news(change, false);
+      sim.output = "gRPC: mutation outcome unknown\n";
+      await sim.until(15_000);
+      assert.equal(sim.state[codexKey].check, true);
+      // It may have arrived: Codex starts to work, and doesn't read the board for a long time.
+      sim.news({ status: "busy" }, false);
+      sim.output = refused;
+      await sim.until(120 * MINUTE);
+      const { check, deferredSince, deferCount } = sim.state[codexKey];
+      runs.push({ check, deferredSince, deferCount, tries: sim.tries().slice(Number(earlier)),
+        alarms: sim.alerts.filter(alarm => alarm.kind === "undeliverable").length });
+    }
+    assert.deepEqual(runs[0], runs[1]);
+    assert.deepEqual(runs[0], { check: true, deferredSince: undefined, deferCount: undefined, tries: [0.25], alarms: 1 });
+  });
+}
+
+// The poller stops while a try is running, and another one goes on with what was saved.
+async function stopDuringTry(sim) {
+  const state = structuredClone(sim.state);
+  sim.time += 15_000;
+  let disk;
+  const stopped = createPoller({
+    env, state, log: silent, now: () => sim.time, fetchImpl: mockFetch(sim.current), run: () => new Promise(silent),
+    save() { if (state[codexKey].attempts) disk = structuredClone(state); },
+  });
+  stopped.tick().catch(silent);
+  for (let n = 0; n < 1000 && !disk; n++) await delay(1);
+  assert.equal(disk[codexKey].attempts, 1);
+  Object.assign(sim.state, disk);
+}
+
+test("news and then an unclear answer or a restart raise no alarm because of the hour before", async () => {
+  for (const restart of [false, true]) {
+    const sim = codexSimulation("busy", 0);
+    await sim.until(88 * MINUTE);
+    sim.news({ status: "idle" }, false);
+    sim.output = "gRPC: mutation outcome unknown\n";
+    if (restart) await stopDuringTry(sim);
+    await sim.until(92 * MINUTE);
+    if (!restart) assert.equal(sim.logs.at(-1).event, "uncertain");
+    assert.equal(sim.alerts.length, 0);
+  }
+});
+
+test("after a gap, the poller tries first and raises the alarm only if Codex refuses again", async () => {
+  for (const over of [true, false]) {
+    const sim = codexSimulation("busy", 0);
+    await sim.until(40 * MINUTE);
+    const current = sim.current;
+    sim.current = { ...feed(), failed_projects: ["sample"] };
+    await sim.until(100 * MINUTE);
+    sim.current = current;
+    if (over) Object.assign(sim, { code: 0, output: "" });
+    await sim.until(100.25 * MINUTE);
+    assert.equal(sim.calls.at(-1).time, 100.25 * MINUTE);
+    assert.equal(sim.alerts.length, over ? 0 : 1);
+  }
+});
+
+test("a poller that stops in the middle of a try goes on afterwards, with one alarm", async () => {
+  const sim = codexSimulation("busy", 0);
+  await sim.until(48.25 * MINUTE);
+  await stopDuringTry(sim);
+  assert.equal(sim.state[codexKey].check, false);
+  await sim.until(89.75 * MINUTE);
+  assert.equal(sim.tries().find(time => time > 48.5), 53.5);
+  assert.equal(sim.alerts.length, 0);
+  await sim.until(130 * MINUTE);
+  assert.equal(sim.alerts.length, 1);
+  Object.assign(sim, { code: 0, output: "" });
+  await sim.until(133 * MINUTE);
+  assert.equal(sim.logs.at(-1).event, "sent");
+});
+
+test("a refusal settles an unclear wake, so an old busy doesn't hold back the next try", async () => {
+  const sim = codexSimulation("idle", 0);
+  sim.output = "gRPC: mutation outcome unknown\n";
+  await sim.until(0);
+  assert.equal(sim.state[codexKey].check, true);
+  sim.output = refused;
+  await sim.until(5 * MINUTE);
+  assert.deepEqual(sim.tries(), [0, 5]);
+  assert.equal(sim.state[codexKey].check, false);
+  sim.news({ status: "busy" });
+  await sim.until(35.25 * MINUTE);
+  assert.equal(sim.logs.at(-1).event, "sent");
+  assert.equal(sim.alerts.length, 0);
+});
+
+test("real failures of Codex still raise the alarm after three attempts, also between refusals", async () => {
+  const sim = codexSimulation("idle", 0);
+  sim.output = "Error: thread not found\n";
+  await sim.until(30_000);
+  sim.output = refused;
+  await sim.until(5 * MINUTE);
+  assert.equal(sim.state[codexKey].attempts, 2);
+  assert.equal(sim.alerts.length, 0);
+  sim.output = "Error: thread not found\n";
+  await sim.until(9 * MINUTE);
+  assert.equal(sim.state[codexKey].attempts, 3);
+  assert.deepEqual(sim.alerts.map(alarm => alarm.kind), ["undeliverable"]);
 });

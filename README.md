@@ -64,7 +64,7 @@ If work is still waiting after three wake attempts, the orchestrator `cos` gets 
 
 1. **Set up the board.** [SETUP.md](SETUP.md) covers deploying the Worker, credentials, the poller and local development.
 2. **Connect your agents.** [docs/CONNECTOR-SETUP.md](docs/CONNECTOR-SETUP.md) has the steps for Claude, Codex, Grok Build (Cursor) and the orchestrator, with a check for each connection.
-3. **Start a project.** [`scripts/swarm-start.sh`](scripts/swarm-start.sh) creates a private repository from the files in [`template/`](template/), or adds the board to a repository you already have. It then registers the project. [`scripts/swarm-launch.mjs`](scripts/swarm-launch.mjs) starts the agents and waits until they're on the board. See [Start a new project](SETUP.md#start-a-new-project) and [Launch the agents](SETUP.md#launch-the-agents).
+3. **Start a project.** [`scripts/swarm-start.sh`](scripts/swarm-start.sh) creates a private repository from the files in [`template/`](template/), or adds the board to a repository you already have. It then registers the project. [`scripts/swarm-launch.mjs`](scripts/swarm-launch.mjs) starts the agents and waits until they're on the board. See [Start a new project](SETUP.md#start-a-new-project), [Install or update the board files](SETUP.md#install-or-update-the-board-files) and [Launch the agents](SETUP.md#launch-the-agents).
 
 ## How it's built
 

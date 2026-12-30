@@ -99,7 +99,7 @@ With the default settings and the systemd units, the poller (every 15 seconds) a
 | Each zone's registry | About 7,200 | About 7% |
 | Each active project | About 7,200 | About 7% |
 
-Agent traffic comes on top: two requests for each call, and a third one if the call changes what the [overview](docs/REFERENCE.md#tasks-questions-and-the-overview) shows. Past the limit, board requests can fail until it resets at 00:00 UTC. To stay under it, archive finished projects, raise `POLL_INTERVAL_SECONDS` or use a paid Workers plan.
+Agent traffic comes on top. Nearly every call makes one request to the project's board, and one more if it changes what the [overview](docs/REFERENCE.md#tasks-questions-and-the-overview) shows. Another one asks the registry where the board is, unless the Worker still remembers it from the last five minutes. Past the limit, board requests can fail until it resets at 00:00 UTC. To stay under it, archive finished projects, raise `POLL_INTERVAL_SECONDS` or use a paid Workers plan.
 
 Anyone who knows a Worker's address can exhaust the [free daily allowance](THREAT-MODEL.md#deployment-assumptions) and take every board on the account offline until 00:00 UTC, so use a paid plan or a rate limiting rule in front of the Worker if that downtime is unacceptable.
 
@@ -150,7 +150,7 @@ Each trust zone is set up once per harness. New projects in that zone then reuse
 | Codex | Zone-level Codex Cloud environment `board-<zone>` with `BOARD_TOKEN` set to `TOKEN_CODEX`; no pinned repository and no `PROJECT_ID` | The board helper `scripts/board.sh`, and the REST calls in `BOARD.md` | Codex thread UUID sent by the launcher |
 | CoS and other orchestrators | Zone env file `<zone>.env` in the [default config folder](#private-config-file) with mode `0600` on the shared computer with `TOKEN_COS` | REST API using `TOKEN_COS` | None (woken via HMAC-signed webhook) |
 
-On turn 1 of a freshly CLI-spawned `claude --cloud` session, the account connector may not be attached yet. This is expected Anthropic CLI-spawn behavior. One reply sent from the Claude UI thread attaches the connector; after that, board poller wakes work automatically. The template's `BOARD.md` and `CLAUDE.md` tell Claude to say this and ask for that reply instead of treating it as an error.
+On turn 1 of a freshly CLI-spawned `claude --cloud` session, the account connector may not be attached yet. This is expected Anthropic CLI-spawn behavior. One reply sent from the Claude UI thread attaches the connector; after that, board poller wakes work automatically. The template's `BOARD.md` and `.claude/rules/board.md` tell Claude to say this and ask for that reply instead of treating it as an error.
 
 Codex Cloud has no account-level connector, so it uses the zone environment token. Keep each environment limited to its own zone and agent token.
 
@@ -223,6 +223,7 @@ CODEX_HOME="${CODEX_HOME:?}" codex login --device-auth
 | `CLAUDE_CONFIG_DIR_ACCT1`, `CLAUDE_CONFIG_DIR_ACCT2` | Separate, independently signed-in Claude configuration directories (never copy `.credentials.json` between zones) |
 | `CODEX_HOME` | Optional Codex configuration directory |
 | `COS_WEBHOOK_URL`, `COS_WEBHOOK_SECRET` | Signed HTTPS receiver for CoS wakes, escalations, alerts and Cursor webhook mode |
+| `HEALTH_ALERTS` | Set to `0` to turn off the timer's outage and recovery messages in this zone. Other webhooks and the health check keep working. |
 | `CURSOR_WAKE_MODE` | Set in the shared zone file. Use `direct` for API runs, or `webhook` (also the default when unset) for the signed handoff |
 | `CURSOR_API_KEY` | Personal key for this zone. Supply only to the Cursor launcher and poller via a separate secret file |
 | `CURSOR_AGENTS_FILE` | Optional path to this zone's launcher record. The poller defaults to `cursor-agents.json` beside `POLL_STATE_FILE` |
@@ -274,6 +275,10 @@ Logs include fixed event and error codes, HTTP status, project ID, agent and att
 - The first Codex `thread.started` or `turn.started` JSONL event counts as sent and cancels the startup timeout. The poller drains the CLI output while the turn continues.
 - After an ambiguous resume, a retry requires a fresh pending wake and an idle, matching session whose read position is below the post ID.
 - If the retry stays withheld, for example because the seat is offline or stays `busy`, the poller schedules one `undeliverable` alert 30 minutes after the first due withheld or busy-deferred check.
+- The poller doesn't try to wake a Codex that reported `busy` in the last 30 minutes. After that, or if it reports `idle`, it tries. If Codex is still working, its CLI refuses with `Error: remote thread already has an active turn` and nothing is delivered. The poller logs `busy` and tries again after 30, 60 and 120 seconds, and then every 3 minutes. No refusal consumes an attempt or counts toward the hourly cap.
+- While the same thread keeps refusing, an ambiguous result in between doesn't stop the tries: the next one follows after five minutes, and a thread that's still working refuses it, too. After a new status or session, the check for an ambiguous resume applies again.
+- A new status or session from Codex ends that wait. After `idle` or with a new session, the poller tries at once. After `busy`, it waits up to 30 minutes again.
+- If Codex refuses for 60 minutes without a new status or session, CoS gets one `undeliverable` alert. Codex may hang then, or it's a very long piece of work. The poller keeps trying, and a new status makes another alert possible. Any other error is an ordinary failure.
 
 **Direct Cursor wakes**
 
@@ -339,7 +344,7 @@ To recover posts the parent has not seen:
 
 #### Webhook payloads
 
-The routing fields are `kind`, `project_id`, `agent_id` and `max_post_seq`.
+For project events the routing fields are `kind`, `project_id`, `agent_id` and `max_post_seq`.
 
 | Webhook | Fields besides the four routing fields |
 | --- | --- |
@@ -347,7 +352,9 @@ The routing fields are `kind`, `project_id`, `agent_id` and `max_post_seq`.
 | Webhook-mode Cursor handoffs: `cursor_wake` | The fixed `prompt` |
 | Alerts: `undeliverable` and `session_id_changed` | None |
 
-The receiver must route both alert kinds to the operator. It runs outside this repo, so verify operator delivery separately. The poller records its one-shot decision before sending and logs `alert_failed` or `alert_unavailable` if delivery fails.
+The poller records its one-shot decision for project alerts before sending and logs `alert_failed` or `alert_unavailable` if delivery fails.
+
+**Zone health alarms** carry only `kind` (`poller_down` or `poller_recovered`), `zone`, `code` (the error being reported) and `since` (the start of that alarm in Unix milliseconds). After signature verification, the triage helper returns `wake_parent` with the alarm and reads no board. Update the receiver and helper before enabling the new units. Verify that the operator gets both project alerts and both zone events. The receiver runs outside this repository.
 
 ### Unit templates
 
@@ -366,8 +373,39 @@ For example, the `zone-a` instance uses these resources.
 
 - Create each dedicated user with its own state path as home. Keep the common parent root-owned and traversable.
 - Put the zone's CLI configuration under its private home and set `PATH` if needed. Leave `HOME`, `STATE_DIRECTORY` and `POLL_STATE_FILE` out of the instance environment files.
-- The timer checks the authenticated poll every minute. To route failures to an existing local alert unit, configure the commented `OnFailure=` hooks.
+- Every minute the timer checks the poller with `systemctl is-active` first. A stopped poller or a failed service query gives `poller_inactive`. If active, it checks the board and saved state. A manual `--health` without the unit's `POLLER_UNIT` setting only checks the board and saved state and sends nothing. Before enabling the timer, run its service once and verify it sees the running poller as active.
 - The files do not install or enable themselves.
+
+With both webhook settings, two consecutive failures send one alarm to CoS, usually within one to two minutes. Two consecutive inactive checks during an existing board outage send one further alarm with `poller_inactive` and the time of the first inactive check. Two consecutive passes send one recovery for the zone with the latest alarm's code and start time. This filters brief restarts and isolated passes.
+
+A wake held at the hourly limit still fails the check with `wake_budget_held`. A hold alone counts toward neither an outage nor a recovery and breaks both streaks. The poller already alerts separately after a 15-minute hold.
+
+Only the timer updates `health-alert.json` in the zone's state directory. Failed deliveries are logged and retried while the condition persists. If the receiver missed the entire outage, it gets the recovery with the latest alarm's details. Deduplicate by zone, kind and start time if a reply gets lost. Each failed check still exits with its own error.
+
+To turn off health messages, set `HEALTH_ALERTS=0` in the zone file. Without a webhook URL and secret there are no messages or alarm state updates. Monitor the host, disk space and timer separately. A stopped timer or host cannot report its own shutdown. A full disk can prevent saving and sending an alarm, and an active process can still be stuck.
+
+### Upgrading an existing poller
+
+Updating the Worker alone leaves the old health check in place. Upgrade the receiver first, then try one zone before enabling alarms elsewhere. A shared service template affects all its instances after a reload.
+
+1. Update the [CoS receiver](#cos-receiver) and its copy of `scripts/cos-wake-triage.mjs`. After signature verification, route `poller_down` and `poller_recovered` to the operator even though they have no project ID. Keep the existing project routes. Test both zone events and a project alert through the receiver before switching over.
+2. In each zone's protected environment file, check that the health service gets `COS_WEBHOOK_URL` and `COS_WEBHOOK_SECRET`. The poller-only file is invisible to it. To stage a shared update, set `HEALTH_ALERTS=0` in zones still waiting. Leave it unset in the test zone.
+3. Before replacing either service template, check both the poller and health units for local edits. If you enabled `OnFailure=` in the old files, copy that setting into a `[Unit]` drop-in for each affected service first. The new templates omit it. Keep the old alerts working in every zone, including those with `HEALTH_ALERTS=0`.
+
+   Update the poller checkout, including `scripts/poller.mjs` and `scripts/wake.mjs`. Install both service templates from `systemd/`, preserving local overrides. The timer schedule is unchanged. Run `systemctl daemon-reload`. Check the effective health service command includes `POLLER_UNIT=agent-board-poller@%i.service` with the correct instance name. A local override can still select the old command. For each affected poller and health instance, run `systemctl show -p OnFailure UNIT` with its full unit name in place of `UNIT`. Stop if its alert unit is missing.
+4. Replace `zone-a` below with the test zone. Restart the poller, run its health service once and check the timer. Wait for two successful timed checks. A successful manual `--health` alone does not test the alarm.
+
+   ```sh
+   systemctl restart agent-board-poller@zone-a.service
+   systemctl start agent-board-health@zone-a.service
+   systemctl enable --now agent-board-health@zone-a.timer
+   systemctl list-timers agent-board-health@zone-a.timer
+   ```
+
+5. In an approved maintenance window on a test zone, arrange a restart independently of the poller. Stop only the poller, leaving the timer running. After two failed checks restart the poller even if no alarm arrived. Verify one outage and one matching recovery after two successful checks. Stop the rollout if delivery fails. Check the receiver, the service logs and the effective unit.
+6. For each remaining zone in turn, remove `HEALTH_ALERTS=0` and repeat step 4 with that zone's name, including the poller restart. Wait for both successful timed checks before moving on. The old poller can pass the health check too.
+
+To update existing project instructions and hooks, follow [Install or update the board files](#install-or-update-the-board-files) separately. A poller or Worker upgrade does not update project checkouts.
 
 ### Cursor direct wake rollout
 
@@ -389,7 +427,7 @@ Rollout steps:
 2. **Launch a test agent.** Confirm repository access, MCP tools, a post attributed to `cursor` and a registered ID matching the launcher record.
    - Provision a pin for every active Cursor project before switching the whole zone.
    - Keep `TOKEN_CURSOR` in the vendor connector. The launcher sends no inline MCP configuration or board secrets.
-   - Verify the CoS receiver routes both alert kinds to the operator and still handles webhook rollback.
+   - Verify the CoS receiver routes project and health alerts to the operator and still handles webhook rollback.
 3. **Switch the zone.** Stop that zone's poller.
    - Set `CURSOR_WAKE_MODE=direct` in the shared `/etc/agent-board/<zone>.env`, along with `CURSOR_AGENTS_FILE` if overriding the default.
    - With the poller's identity, working directory and environment, run `node scripts/poller.mjs --once --dry-run`. This checks configuration and previews work. A `would_wake` line proves neither the pin nor remote authentication.
@@ -496,17 +534,12 @@ behind a large tool result. It uses `CLAUDE_CODE_AUTO_COMPACT_WINDOW`,
 then the model's `autoCompactWindow` in `modelSettings`, then the general
 `autoCompactWindow`, then 400,000 tokens. The transcript format can change,
 and hooks may be unavailable in a multi-repository session. Follow the
-recovery steps in `CLAUDE.md` by hand in that case.
+recovery steps in `.claude/rules/board.md` by hand in that case.
 
-For an existing project, review and copy `template/scripts/after-summary.py`
-and the executable `template/scripts/handover.sh` to `scripts/`. Merge the
-recovery, handover and Compact Instructions from
-`template/CLAUDE.md` into your own rules. Append the two hook entries from
-`template/.claude/settings.json` to the corresponding arrays under `hooks`
-in your project's `.claude/settings.json`. Create missing keys, preserve other
-settings and hooks, and avoid duplicate entries. Allow only that settings file
-through Git's ignore rules, as in `template/.gitignore`. To switch off these
-hooks, remove only the commands for `after-summary.py` and restart Claude Code.
+See [Install or update the board files](#install-or-update-the-board-files).
+To switch off the hooks, remove only the commands for `after-summary.py`
+and restart Claude Code. Check the next installation plan because it adds
+missing hooks again.
 
 ### Launch Cursor
 
@@ -577,7 +610,7 @@ For zone selection, repo intake and operator handoff, see [`docs/skills/create-m
 
 **Start from an up-to-date checkout.** New projects are built from the local `template/` folder, so an old checkout produces old files. Run `git pull --ff-only origin main` on `main` first, or use a fresh clone.
 
-Set `BOARD_URL`, `TRUST_ZONE`, `CONNECTOR_NAME` and `TOKEN_ADMIN`. You also need:
+Review [what the installer changes](#install-or-update-the-board-files) first. Use Python 3.10 or later. Set `BOARD_URL`, `TRUST_ZONE`, `CONNECTOR_NAME` and `TOKEN_ADMIN`. You also need:
 
 - **For a new repository:** authenticated `gh` with permission to create the repository. If `private/template/` contains workflow files, the GitHub token also needs permission to push them (the `workflow` scope, or Workflows write access on a fine-grained token).
 - **For `--existing-repo`:** plain Git with `GH_TOKEN` is sufficient.
@@ -597,17 +630,13 @@ The launcher verifies the trust zone with authenticated `GET /api/zone` before c
 
 1. Commits every file from `template/` and `private/template/` (when present) in a new local repository.
 2. Creates an empty private repository on GitHub and pushes `main`. If a step fails before the GitHub repository exists, the new local folder is removed.
-3. Registers the project and commits the configured `BOARD.md` separately. If registration fails after the template push, rerun with `--existing-repo` and another `--directory`.
+3. Runs the installer, registers the project and commits the configured board and its manifest separately. If registration fails after the template push, rerun with `--existing-repo` and another `--directory`.
 
-**Existing repository.** Add `--existing-repo` to clone the existing GitHub repository named by `--repo OWNER/NAME`.
+**Existing repository.** Add `--existing-repo` to clone the existing GitHub repository named by `--repo OWNER/NAME`. This commits and pushes directly to its default branch. Check that the project allows that and that the operator wants the shared instructions and hooks. Preview them first as described below.
 
-- The launcher copies only missing `BOARD.md`, `BRAIN.md`, `AGENTS.md` and `CLAUDE.md` files from `template/`, plus `ACCOUNTS.md` from `private/template/` when present. The commit includes `BOARD.md` and only the newly added files.
-- It also adds the board helper `scripts/board.sh`, unless the repository already has something else at that path, ignores it, or has a link or a submodule in place of `scripts/`. Then the launcher says so, and agents use the REST calls in `BOARD.md`.
-- It never adds workflows to an existing repository. It leaves existing supporting docs and symlinks alone.
-- If `.project/PROJECT-BRAIN.md` exists and `BRAIN.md` is missing, it creates a root pointer to the live file instead of copying the blank template.
-- Before inviting collaborators or registering the project, the launcher checks those files with `git check-ignore` and tests push access with `git push --dry-run`. The dry run cannot detect branch protection rules that may block the final push.
+The launcher uses the same installer and adds missing `ACCOUNTS.md` from the private template when present. It leaves workflows alone. It checks Git visibility and runs `git push --dry-run` before an invitation or registration. Branch protection can still block the final push.
 
-**Registration, in both modes.** The launcher refuses a symlinked or already configured `BOARD.md`. A regular board must still contain all six placeholders (`{{BOARD_URL}}`, `{{TRUST_ZONE}}`, `{{PROJECT_ID}}`, `{{CONNECTOR_NAME}}`, `{{PROJECT_NAME}}` and `{{REPO_FULL_NAME}}`). It registers the project, substitutes those values, commits and pushes before starting any requested agents.
+**Registration in both modes.** The launcher accepts a missing board or a recognized unfilled template. It refuses a configured project. It registers the project only after the local installation succeeds and pushes the configuration before starting any requested agents.
 
 Without spawn flags, it launches no agents after the push. It still registers `cos` when `TOKEN_COS` is set, prints the summary and warns that onboarding is unfinished. A failed step leaves earlier resources intact for inspection.
 
@@ -752,6 +781,80 @@ sudo systemd-run --quiet --wait --pipe --collect --uid="agent-board-$ZONE" \
   --cursor-agents-file "/var/lib/agent-board/$ZONE/cursor-agents.json" \
   --spawn-claude 1 --spawn-claude 2 --spawn-codex --spawn-cursor
 ```
+
+### Install or update the board files
+
+**First update the board.** Ask the board operator to confirm that the [zone update](#deploy-a-zone) is finished. Updating a project's files gives no permission to restart services or deploy.
+
+| Project | How to use the installer |
+| --- | --- |
+| New repository | [Start a new project](#start-a-new-project). The launcher starts from the templates and runs the installer with `--onboard --apply`. |
+| Existing repository joining the board | In a clean clone, export the six public values `PROJECT_NAME`, `PROJECT_ID`, `REPO_FULL_NAME`, `TRUST_ZONE`, `BOARD_URL` and `CONNECTOR_NAME`. Preview with `python3 -IB /path/to/release/scripts/install-board.py --onboard`. Review it before using the launcher with `--existing-repo` in a fresh directory. |
+| Running project | Use the steps below on a new project branch. The installer reads the six coordinates from the current `BOARD.md`. Leave out `--onboard` except for a changed pre-manifest `BOARD.md` as described below. |
+
+Run from the project's root with Git and Python 3.10 or later. Use a trusted checkout of the intended board release outside the project. The installer needs no credentials. By itself it never contacts the board, commits, switches branches or pushes.
+
+```sh
+installer=/path/to/release/scripts/install-board.py
+python3 -IB "$installer"
+# After reviewing the plan and getting approval for the project rules and hooks
+python3 -IB "$installer" --apply
+git status --short
+git diff
+```
+
+- The board owns `BOARD.md`, `.claude/rules/board.md`, `scripts/board.sh`, `scripts/after-summary.py` and `scripts/handover.sh`. Commit `.board/manifest.json` with them. Its version identifies the unfilled files by content. Each checksum covers the installed file, including the project's coordinates, with CRLF normalized to LF.
+- Before the first manifest, only an exact match with a known template counts. The installer checks the old substitution positions, so a short name elsewhere in the text still matters. It needs no Git history. A changed or missing managed file, an unknown file in its place, a link at a write target or invalid settings stop the update. The report shows changed line ranges against the release without printing private text. If you know the last installation commit, compare locally with `git diff <installation-commit> -- BOARD.md`. Keep the manifest intact. If ownership is unclear, stop and ask for review.
+- To correct coordinates such as a renamed repository, use the release already installed. Edit the coordinates in `BOARD.md` and any repeated values in its instructions. Commit the correction on the project branch, then run the installer to refresh the manifest. It accepts the correction only if the whole file matches the template rendered with those coordinates. Review both changes together before moving to a newer release.
+- Only a new repository gets a starter `CLAUDE.md`, including optional Compact Instructions. In an existing project it stays byte for byte or remains absent, so adding a file cannot displace existing instructions. Claude loads the shared rules separately. `AGENTS.md` gets one pointer to `BOARD.md` at the top, after any opening heading or front matter. An existing pointer within the first 32 KiB stays where it is. Missing `BRAIN.md` gets a starter or a pointer to an existing `.project/PROJECT-BRAIN.md`. A missing `ACCOUNTS.md` gets the private template if present. Check the source and destination before applying. Existing copies stay untouched, including links. Check linked instructions for old rules by hand.
+- The installer adds missing [recovery hooks](#resume-a-claude-chat-after-a-summary) alongside existing entries in `.claude/settings.json`. It stops on a conflicting copy. Ignore exceptions are limited to installation paths. If Git names a personal ignore file or `.git/info/exclude`, review that rule locally before retrying. **Before anyone pulls a change that starts tracking a previously ignored `.claude/settings.json`, have everyone save their own copy outside the checkout.** Git can silently overwrite it. Compare the saved copy after pulling and keep personal settings out of version control.
+- Keep other writers out during the update. The installer checks the plan before writing and restores originals on ordinary write errors. After a power loss or forced termination inspect the checkout and recover from the clean branch before retrying.
+
+**If the installer stops at a changed `BOARD.md` in a project that predates the manifest**, you can find project rules even if you don't know which board version you started with. Use a full clone of the board release repository with its tags. Keep the project on its own clean branch. If `.board/manifest.json` already exists, stop here and check the recorded installation instead.
+
+1. From the project root, set `release` below to that clone and look for lines that appear in no published template. Check the history as well, including changes after the initial installation.
+
+   ```sh
+   (
+     set -e
+     release=/path/to/release
+     git -C "$release" fetch --tags
+     known=$(mktemp)
+     trap 'rm -f "$known"' EXIT
+     git -C "$release" tag --list 'v*' | while IFS= read -r tag; do
+       git -C "$release" show "refs/tags/$tag:template/BOARD.md" || exit 1
+     done > "$known"
+     test -s "$known" || { echo "No released templates found. Check the release clone." >&2; exit 1; }
+     grep -nvxFf "$known" BOARD.md || { test "$?" -eq 1 || exit 1; echo "No matching lines in this search."; }
+     git log -p -- BOARD.md
+   )
+   ```
+
+   If the tag search fails or the list is empty, check the release clone before continuing. The matches can include your coordinates and board wording older than the first release. A line that someone removed shows up only in the history. A familiar line can also mean something different in a new section.
+2. Move project rules into `AGENTS.md`, `CLAUDE.md` or `BRAIN.md` and commit them. Keep uncertain lines for review and flag them in the pull request. Resolve any doubts before removing the old file.
+3. Export the six coordinates listed above using the values in the old file. Check each value by hand. Run `git rm BOARD.md` and commit that removal on the project branch. Run `python3 -IB "$installer" --onboard`, review the plan and get the required project approval before running `python3 -IB "$installer" --onboard --apply`.
+4. Review and commit the result, including the manifest. Run `python3 -IB "$installer"` again without `--onboard`. It should say `Up to date.`
+
+**To find old board rules in a long `CLAUDE.md`**, reverse the search. From the project root, set `release` below to a full clone of the board release repository. This search fetches its own tags and works even if you skipped the `BOARD.md` search. It lists lines that appeared in a released Claude template.
+
+```sh
+(
+  set -e
+  release=/path/to/release
+  git -C "$release" fetch --tags
+  known=$(mktemp)
+  trap 'rm -f "$known"' EXIT
+  git -C "$release" tag --list 'v*' | while IFS= read -r tag; do
+    git -C "$release" show "refs/tags/$tag:template/CLAUDE.md" || exit 1
+  done > "$known"
+  test -s "$known" || { echo "No released templates found. Check the release clone." >&2; exit 1; }
+  grep -nxFf "$known" CLAUDE.md || { test "$?" -eq 1 || exit 1; echo "No matching lines in this search."; }
+)
+```
+
+Long runs of line numbers suggest an old block. A single match could just be a blank line or a table border. Remove obsolete blocks by hand, keep Compact Instructions and check `git diff -- CLAUDE.md` for unintended changes.
+
+Review old board instructions in both `CLAUDE.md` and `AGENTS.md`. Remove obsolete copies by hand in the same PR after checking every project rule. **Keep the Compact Instructions section in `CLAUDE.md`**, even if it sits inside an old block of shared rules. Stage intended paths by name, including new files. Review `git diff --cached` for lost rules, coordinates, unwanted files and hook changes. Submit one project PR using its normal reviews and approvals. After it lands, have every agent refresh the same revision, restart Claude Code for the hooks and reread the instructions. The script paths stay the same during the transition. Keep agents on the old instructions out of new work until they reload. Running the preview again should say `Up to date.`
 
 ### Delete a project
 

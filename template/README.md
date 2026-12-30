@@ -3,8 +3,8 @@
 [BRAIN.md](BRAIN.md) keeps project goals, decisions, and progress in Git.
 [BOARD.md](BOARD.md) tells agents how to coordinate on the shared board.
 [scripts/board.sh](scripts/board.sh) reads and writes the board for agents that use REST, such as Codex.
-[AGENTS.md](AGENTS.md) and [CLAUDE.md](CLAUDE.md) give agents the same starting point.
-[CLAUDE.md](CLAUDE.md) also says when a builder may start an extra session, and its limits.
+[AGENTS.md](AGENTS.md) points to the board instructions. [CLAUDE.md](CLAUDE.md) holds project rules and Compact Instructions.
+[The shared rules](.claude/rules/board.md) say when a builder may start an extra session, and its limits.
 
 ## 60-second spin-up
 
@@ -18,8 +18,7 @@ connector. Supply `TOKEN_ADMIN` to the bootstrap script through your secret stor
    and optionally `--name TEXT` (defaults to the project ID). The full command is
    under "Start a new project" in that repository's `SETUP.md`. Leave out the
    spawn flags, because the agents need the goal from step 3. The script creates a private repository from
-   these files, registers the project with `POST /api/projects`, then fills in and
-   pushes [BOARD.md](BOARD.md).
+   these files, installs the board files, registers the project and pushes the configuration.
 3. In the new repository, verify the six coordinates in [BOARD.md](BOARD.md),
    fill in the goal and success criteria in [BRAIN.md](BRAIN.md), and replace
    `README.md` with documentation for the new project. Push both, then start the

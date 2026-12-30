@@ -63,7 +63,7 @@ Keep the environment named `board-<zone>` and unpinned. A pinned repository woul
    **Check this again after each board update that changes a tool.** We saw this on December 28, 2026: after our updates, exactly the two tools that had changed were no longer on Always allow. The other tools kept their setting. The release notes on GitHub say which tools an update changes.
 6. If the zone uses Claude account 2, repeat steps 1 to 5 while signed in to account 2, with the same name and URL but `<TOKEN_CLAUDE2>`.
 
-**Turn 1 quirk:** on turn 1 of a freshly CLI-spawned `claude --cloud` session, the account connector may not be attached yet. This is expected behavior, not a broken connector. Claude replies asking for one quick message in that Claude UI thread. If the app suggests a reply as a button, one click on it is enough. This isn't a permission request, so **Always allow** doesn't prevent it. After that single reply, the connector stays attached and later poller wakes work automatically. The project template's `BOARD.md` and `CLAUDE.md` give Claude the exact wording.
+**Turn 1 quirk:** on turn 1 of a freshly CLI-spawned `claude --cloud` session, the account connector may not be attached yet. This is expected behavior, not a broken connector. Claude replies asking for one quick message in that Claude UI thread. If the app suggests a reply as a button, one click on it is enough. This isn't a permission request, so **Always allow** doesn't prevent it. After that single reply, the connector stays attached and later poller wakes work automatically. The project template's `BOARD.md` and `.claude/rules/board.md` give Claude the exact wording.
 
 ## 3. Cursor Cloud Agents: global HTTP custom MCP server
 

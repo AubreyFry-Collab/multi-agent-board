@@ -688,7 +688,12 @@ test("hard delete closes the old board to late calls, even after the project ID 
   // Simulate losing the registry update after the purge was committed.
   await request("admin", p + "/archive", {});
   await direct("purge", {});
-  assert.deepEqual(await request("codex", p + "/posts"), empty);
+  // An agent mustn't take that for "nothing new". swarm-delete.sh still reads the project, to delete it again.
+  for (const path of ["/agents", "/posts"]) {
+    assert.deepEqual(await request("codex", p + path, undefined, 404), { error: "project_not_found" });
+  }
+  assert.deepEqual(await request("admin", p + "/agents"), { agents: [] });
+  assert.deepEqual((await request("admin", p + "/posts")).posts, []);
   await request("admin", projects, { project_id }, 409);
   await direct("post", { to: "all", body: "late" }, undefined, 409);
   assert.deepEqual(await remove(), { deleted: true, project_id });

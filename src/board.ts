@@ -34,7 +34,8 @@ type Post = {
   updated_at: number;
 };
 // A post to one agent wakes it, and a post to all wakes nobody. The column wake holds only
-// what differs from that: 0 for a quiet post to one agent, 1 for a post to all that wakes
+// what differs from that: 0 for a quiet post to one agent, which wakes it only if it's still
+// unread after quietMs, 1 for a post to all that wakes
 // everyone but its author. Every other post has NULL, also one stored by an older Worker.
 // The other three are about tasks, see tasks.ts: which task the post belongs to, what it said with done,
 // and which post closed this task.
@@ -50,6 +51,9 @@ function shown({ wake, task, done, closed_in, ...post }: Row) {
 // make each post cost more than the one before.
 const repeatMs = 5 * 60_000;
 const repeatPosts = 50;
+
+// Quiet means "not right now", never "maybe never": after this time, an unread quiet post wakes its agent.
+const quietMs = 15 * 60_000;
 
 // The board reports to its zone at least this often, even if it knows of no change. That also covers what
 // an older Worker changed in the meantime, because that one doesn't count its changes.
@@ -300,7 +304,7 @@ export class ProjectBoard extends DurableObject<Env> {
       .flatMap(list => list.sort((a, b) => a.id - b.id)).map(({ id, to, title, status }) => ({ id, to, title, status }));
     return mine.length === 0 ? {} : {
       open_tasks: mine.slice(0, 5), open_tasks_total: mine.length,
-      open_tasks_hint: "If one of these is finished, reply to it with done: true. It can go with your next answer, or in a quiet post (wake: false). Finish one that you claimed with board_complete.",
+      open_tasks_hint: "If one of these is finished, reply to it with done: true. If you've already reported the result, that reply can be quiet (wake: false). Finish one that you claimed with board_complete.",
     };
   }
 
@@ -324,8 +328,11 @@ export class ProjectBoard extends DurableObject<Env> {
     });
   }
 
-  private archived() {
-    return this.sql.exec("SELECT 1 FROM settings WHERE key = 'archived'").toArray().length > 0;
+  // "purged" says that nothing is left, because the project is being deleted or already gone. purge() leaves
+  // that mark, and archive() leaves the time.
+  private archived(): boolean | "purged" {
+    const mark = this.sql.exec<{ value: string }>("SELECT value FROM settings WHERE key = 'archived'").toArray()[0];
+    return mark?.value === "1" ? "purged" : mark !== undefined;
   }
 
   // Recorded before the registry flips, so a mutation that passed the registry check
@@ -343,7 +350,7 @@ export class ProjectBoard extends DurableObject<Env> {
   }
 
   listAgents() {
-    return reply({ agents: this.agents().map(publicAgent) });
+    return { ...reply({ agents: this.agents().map(publicAgent) }), archived: this.archived() };
   }
 
   // An agent that can be offered work: idle, not CoS, with a usable session.
@@ -588,7 +595,7 @@ export class ProjectBoard extends DurableObject<Env> {
       posts.push(post);
       room -= size;
     }
-    return reply({ posts, not_found, did_not_fit });
+    return { ...reply({ posts, not_found, did_not_fit }), archived: this.archived() };
   }
 
   // Assemble the whole response first, then record the receipt for exactly the last
@@ -600,7 +607,7 @@ export class ProjectBoard extends DurableObject<Env> {
     const { since_seq, limit = 100, ack = true, max_bytes = readLimits.defaultBytes, ack_through } = args;
     // Only an agent has a cursor, offers and receipts.
     const agent = reader && isAgent(reader) ? reader : null;
-    const active = !this.archived();
+    const archived = this.archived(), active = !archived;
     let cursor = agent ? this.sql.exec<{ last_read_seq: number }>(
       "SELECT last_read_seq FROM reads WHERE agent_id = ?", agent
     ).toArray()[0]?.last_read_seq ?? 0 : 0;
@@ -642,7 +649,7 @@ export class ProjectBoard extends DurableObject<Env> {
     // A page starting beyond the cursor leaves a gap in the receipt.
     // An archived board never records receipts, even for a read that raced the archive.
     if (agent && ack && last && from <= cursor && active) cursor = this.advance(agent, cursor, last.id);
-    return reply({ posts, has_more, last_read_seq: cursor, ...offered });
+    return { ...reply({ posts, has_more, last_read_seq: cursor, ...offered }), archived };
   }
 
   // The only place a receipt is written. The cursor never moves backward.
@@ -827,21 +834,28 @@ export class ProjectBoard extends DurableObject<Env> {
     // An agent is woken by a post above its cursor: its newest one that isn't quiet, or
     // somebody else's announcement to all. The first is one by_wake seek per seat, and the
     // newest announcement is looked up once for all seats. Quiet posts lie elsewhere in that
-    // index, so they cost nothing here and can't hide a post that wakes.
-    const targeted = this.sql.exec<{ agent_id: AgentId; seq: number; last_read_seq: number }>(`
+    // index, so they can't hide a post that wakes.
+    // If nothing else wakes the agent, a quiet post does it once it has waited long enough. The
+    // oldest one decides, so it's one lookup, and the next quiet posts don't make another wake.
+    // An agent that has read everything needs none.
+    const targeted = this.sql.exec<{ agent_id: AgentId; seq: number; quiet: number | null; last_read_seq: number }>(`
       SELECT a.agent_id, a.last_read_seq, MAX(
         COALESCE((SELECT MAX(p.id) FROM posts p
           WHERE p."to" = a.agent_id AND p.wake IS NULL AND p.id > a.last_read_seq), 0),
         CASE WHEN (SELECT MAX(id) FROM posts WHERE "to" = 'all' AND wake = 1) > a.last_read_seq THEN
           COALESCE((SELECT MAX(p.id) FROM posts p
             WHERE p."to" = 'all' AND p.wake = 1 AND p.id > a.last_read_seq AND p.author != a.agent_id), 0)
-        ELSE 0 END) AS seq
+        ELSE 0 END) AS seq,
+        CASE WHEN (SELECT MAX(id) FROM posts) > a.last_read_seq THEN
+          (SELECT CASE WHEN p.created_at <= ? THEN p.id END FROM posts p
+            WHERE p."to" = a.agent_id AND p.wake = 0 AND p.id > a.last_read_seq ORDER BY p.id LIMIT 1)
+        END AS quiet
       FROM (
         SELECT s.agent_id, COALESCE(r.last_read_seq, 0) AS last_read_seq
         FROM (SELECT agent_id FROM agents UNION SELECT 'cos') s LEFT JOIN reads r ON r.agent_id = s.agent_id
       ) a ORDER BY a.agent_id
-    `).toArray().flatMap(({ agent_id, seq, last_read_seq }) => seq > 0
-      ? [{ ...wake("targeted", agent_id, seq), last_read_seq }] : []);
+    `, Date.now() - quietMs).toArray().flatMap(({ agent_id, seq, quiet, last_read_seq }) => seq || quiet
+      ? [{ ...wake("targeted", agent_id, seq || quiet!), last_read_seq }] : []);
 
     const open_grab_offers = [];
     const escalations = [];
