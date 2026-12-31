@@ -183,12 +183,17 @@ test("read sends max_bytes only when supplied and requires a positive integer", 
 
 test("read --post opens one whole post on every board version and never moves the cursor", async () => {
   const env = { BOARD_URL: "https://board.example.invalid", TOKEN_COS: randomUUID() };
-  const open = async (posts, args = ["--post", "42"]) => {
+  const open = async (posts, args = ["--post", "42"], errors = []) => {
     const seen = { urls: [], out: [], err: [] };
     seen.code = await runCli(["read", "sample", ...args], {
+      wait: async () => {},
       env, stdout: text => seen.out.push(JSON.parse(text)), stderr: text => seen.err.push(JSON.parse(text)),
       fetchImpl: async url => {
         seen.urls.push(url);
+        if (errors.length) {
+          const [status, error] = errors.shift();
+          return Response.json({ error }, { status });
+        }
         return Response.json({ posts, has_more: true, last_read_seq: 90, offers: [], offers_more: 0 });
       },
     });
@@ -196,12 +201,32 @@ test("read --post opens one whole post on every board version and never moves th
   };
   const post = { id: 42, body: "the whole text" };
   const found = await open([post]);
-  // The query that older boards know, too.
-  assert.deepEqual(found.urls, [`${env.BOARD_URL}/api/projects/sample/posts?since_seq=41&limit=1&ack=false`]);
+  const url = `${env.BOARD_URL}/api/projects/sample/posts?`;
+  const direct = url + "post_id=42&ack=false";
+  const fallback = url + "since_seq=41&limit=1&ack=false";
+  assert.deepEqual(found.urls, [direct]);
   // has_more and the offers of this read would only mislead.
   assert.deepEqual([found.code, found.out], [0, [{ posts: [post] }]]);
+  const legacy = await open([post], undefined, [[400, "invalid_query"]]);
+  assert.deepEqual([legacy.urls, legacy.out], [[direct, fallback], found.out]);
+  const refused = await open([post], undefined, [[400, "invalid_query"], [400, "invalid_query"]]);
+  assert.deepEqual([refused.urls, refused.code], [[direct, fallback], 1]);
+  const limited = [429, "rate_limited"], old = [400, "invalid_query"];
+  for (const [errors, urls] of [
+    [[limited, old], [direct, direct, fallback]],
+    [[old, limited], [direct, fallback, fallback]],
+  ]) {
+    const retry = await open([post], undefined, errors);
+    assert.deepEqual([retry.urls, retry.out], [urls, found.out]);
+  }
+  const twice = await open([post], undefined, [limited, old, limited]);
+  assert.deepEqual([twice.urls, twice.code], [[direct, direct, fallback], 1]);
+  const absent = await open([], undefined, [[404, "post_not_found"]]);
+  assert.deepEqual([absent.urls, absent.err], [[direct], [{ error: "post_not_found" }]]);
+  const failed = await open([], undefined, [[500, "internal_error"]]);
+  assert.deepEqual([failed.urls, failed.code], [[direct], 1]);
   for (const posts of [[], [{ id: 43, body: "another post" }]]) {
-    const missing = await open(posts);
+    const missing = await open(posts, undefined, [[400, "invalid_query"]]);
     assert.deepEqual([missing.code, missing.out, missing.err], [1, [], [{ error: "post_not_found" }]]);
   }
   for (const [args, error] of [

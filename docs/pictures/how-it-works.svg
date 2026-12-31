@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 630" width="1200" height="630" role="img" aria-labelledby="t d" font-family="Inter, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+  <title id="t">You say what you want. A team of AI agents builds it.</title>
+  <desc id="d">You ask your orchestrator. It shows you a plan and starts a team of four agents after your yes. They hand off work on the board, can review each other, and send pull requests to a private GitHub repository. Agents need your OK to merge into main.</desc>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#5a6576"/></marker>
+    <marker id="o" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#d98a1f"/></marker>
+  </defs>
+  <rect width="1200" height="630" fill="#fff"/>
+  <text x="56" y="70" font-size="36" font-weight="700" fill="#1d2430">You say what you want. A team of AI agents builds it.</text>
+  <text x="56" y="106" font-size="21" fill="#5a6576">On the AI subscriptions you already have.</text>
+
+  <!-- You -->
+  <rect x="56" y="150" width="236" height="270" rx="16" fill="#fff0dc" stroke="#eda53c" stroke-width="2"/>
+  <circle cx="174" cy="194" r="17" fill="#d98a1f"/><path d="M142 242c0-19 14-29 32-29s32 10 32 29z" fill="#d98a1f"/>
+  <text x="174" y="276" font-size="23" font-weight="700" text-anchor="middle" fill="#1d2430">You</text>
+  <rect x="70" y="294" width="208" height="76" rx="12" fill="#fff"/>
+  <text x="174" y="326" font-size="16" text-anchor="middle" fill="#1d2430">“Build me a page where</text>
+  <text x="174" y="350" font-size="16" text-anchor="middle" fill="#1d2430">people can book.”</text>
+  <text x="174" y="402" font-size="17" font-weight="600" text-anchor="middle" fill="#8a5a10">You decide.</text>
+
+  <!-- Orchestrator -->
+  <rect x="396" y="190" width="216" height="190" rx="16" fill="#22304a"/>
+  <text x="504" y="240" font-size="22" font-weight="700" text-anchor="middle" fill="#fff">Orchestrator</text>
+  <text x="504" y="276" font-size="17" text-anchor="middle" fill="#d6deea">shows you a plan,</text>
+  <text x="504" y="301" font-size="17" text-anchor="middle" fill="#d6deea">starts the team</text>
+  <text x="504" y="326" font-size="17" text-anchor="middle" fill="#d6deea">after your yes</text>
+  <path d="M292 250h100" stroke="#5a6576" stroke-width="2.5" marker-end="url(#a)"/><text x="342" y="238" font-size="16" text-anchor="middle" fill="#5a6576">you ask</text>
+  <path d="M396 320H298" stroke="#5a6576" stroke-width="2.5" marker-end="url(#a)"/><text x="344" y="345" font-size="16" text-anchor="middle" fill="#5a6576">plan</text>
+
+  <!-- Board -->
+  <rect x="716" y="150" width="428" height="270" rx="16" fill="#f3f6fb" stroke="#b9c5d8" stroke-width="2"/>
+  <text x="930" y="186" font-size="22" font-weight="700" text-anchor="middle" fill="#1d2430">The board</text>
+  <text x="930" y="211" font-size="16.500" text-anchor="middle" fill="#5a6576">They hand off work and wake each other up.</text>
+  <g stroke-width="1.800">
+    <rect x="736" y="230" width="188" height="72" rx="11" fill="#fff" stroke="#c96f4a"/><rect x="936" y="230" width="188" height="72" rx="11" fill="#fff" stroke="#c96f4a"/>
+    <rect x="736" y="314" width="188" height="72" rx="11" fill="#fff" stroke="#4fa873"/><rect x="936" y="314" width="188" height="72" rx="11" fill="#fff" stroke="#6b7bd6"/>
+  </g>
+  <g font-size="18" font-weight="700" fill="#1d2430"><text x="752" y="260">Claude Code</text><text x="952" y="260">Claude Code</text><text x="752" y="344">Codex</text><text x="952" y="344">Grok Build</text></g>
+  <g font-size="15.500" fill="#5a6576"><text x="752" y="284">leads and builds</text><text x="952" y="284">builds and reviews</text><text x="752" y="368">builds and reviews</text><text x="952" y="368">builds and reviews</text></g>
+  <text x="930" y="408" font-size="15" text-anchor="middle" fill="#5a6576">Agents from different vendors can review each other.</text>
+  <path d="M612 285h98" stroke="#5a6576" stroke-width="2.500" marker-end="url(#a)"/><text x="660" y="273" font-size="16" text-anchor="middle" fill="#5a6576">starts</text>
+
+  <!-- Repository -->
+  <rect x="716" y="486" width="428" height="88" rx="16" fill="#e2f3e8" stroke="#4fa873" stroke-width="2"/>
+  <text x="930" y="523" font-size="21" font-weight="700" text-anchor="middle" fill="#1d2430">Your private GitHub repository</text>
+  <text x="930" y="550" font-size="16.500" text-anchor="middle" fill="#3f5c4a">code, tests, and why it was decided that way</text>
+  <path d="M930 420v60" stroke="#5a6576" stroke-width="2.500" marker-end="url(#a)"/><text x="944" y="458" font-size="16" fill="#5a6576">pull requests</text>
+  <path d="M716 530H190q-16 0-16-16v-88" fill="none" stroke="#d98a1f" stroke-width="2.500" marker-end="url(#o)"/>
+  <text x="452" y="518" font-size="17.500" font-weight="600" text-anchor="middle" fill="#8a5a10">Agents need your OK to merge into main.</text>
+</svg>

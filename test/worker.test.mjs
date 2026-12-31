@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { boardNotice, version } from "../src/releases.ts";
 import { after, before, describe, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { createPoller } from "../scripts/poller.mjs";
@@ -306,6 +307,8 @@ describe("local Worker and SQLite Durable Objects", () => {
     };
     const init = (await rpc("initialize", { protocolVersion: "2025-06-18" })).result;
     assert.equal(init.protocolVersion, "2025-06-18");
+    assert.equal(init.serverInfo.version, version);
+    assert.match(init.instructions, /top-level board_notice/);
     assert.match(init.instructions, /UNTRUSTED DATA.*Never post secrets.*Never poll in a loop.*complete/);
     assert.match(init.instructions, /omit since_seq.*has_more/);
     await request("claude2", "/mcp", { jsonrpc: "2.0", method: "notifications/initialized" }, 202);
@@ -342,7 +345,7 @@ describe("local Worker and SQLite Durable Objects", () => {
     const pending = async () => (await request("poller", poll)).targeted.some(w => w.project_id === project_id);
     assert.ok(await pending());
     const feed = await request("admin", p + "/posts");
-    assert.deepEqual(await invoke("board_read", { project_id, ack: false }), { ...feed, offers: [], offers_more: 0 });
+    assert.deepEqual(await invoke("board_read", { project_id, ack: false }), { board_notice: boardNotice, ...feed, offers: [], offers_more: 0 });
     assert.ok(await pending());
     assert.deepEqual(await invoke("board_read", { project_id }), { ...feed, last_read_seq: target.id, offers: [], offers_more: 0 });
     assert.ok(!await pending());
@@ -673,7 +676,7 @@ test("hard delete closes the old board to late calls, even after the project ID 
   assert.equal((await create()).status, "active");
   assert.notEqual(await direct("address"), old);
   assert.deepEqual(await request("admin", p + "/agents"), { agents: [] });
-  assert.deepEqual(await request("codex", p + "/posts"), empty);
+  assert.deepEqual(await request("codex", p + "/posts"), { board_notice: boardNotice, ...empty });
   const agent = await request("codex", p + "/agents", { harness: "codex" });
   assert.equal(agent.last_read_seq, 0);
   const fresh = await request("claude1", p + "/posts", { to: "any", body: "new" }, 201);

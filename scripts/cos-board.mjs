@@ -171,10 +171,8 @@ export function parseArgs(argv) {
         }
       }
       if (post_id !== undefined) {
-        // One whole post. This read never moves the cursor, and boards that don't know
-        // the post_id option yet answer it too.
         if (args.length !== 3) throw new Error("unexpected_arguments");
-        return { command, project_id, post_id, since_seq: post_id - 1, limit: 1, ack: false, zone, envFile };
+        return { command, project_id, post_id, ack: false, zone, envFile };
       }
       return { command, project_id, since_seq, limit, max_bytes, ack, zone, envFile };
     }
@@ -280,6 +278,7 @@ export function buildRequest(parsed, { origin, token, readFile = readFileSync })
       return { method: "GET", url: new URL(`${base}/${encodeURIComponent(parsed.project_id)}/agents`, origin).href, headers };
     case "read": {
       const url = new URL(`${base}/${encodeURIComponent(parsed.project_id)}/posts`, origin);
+      if (parsed.post_id !== undefined) url.searchParams.set("post_id", String(parsed.post_id));
       if (parsed.since_seq !== undefined) url.searchParams.set("since_seq", String(parsed.since_seq));
       if (parsed.limit !== undefined) url.searchParams.set("limit", String(parsed.limit));
       if (parsed.max_bytes !== undefined) url.searchParams.set("max_bytes", String(parsed.max_bytes));
@@ -409,12 +408,13 @@ export async function runCli(argv, {
       return 0;
     }
     const config = loadConfig({ zone: parsed.zone, envFile: parsed.envFile, env, readFile, configDir });
-    const req = buildRequest(parsed, { ...config, readFile });
+    let req = buildRequest(parsed, { ...config, readFile });
     // Default reads advance the cursor. Replay those and POSTs only for the
     // board limiter's rejection, issued before any operation can run.
     const readOnly = req.method === "GET" && (parsed.command !== "read" || parsed.ack === false);
-    let response, data;
-    for (let attempt = 0; attempt < 2; attempt++) {
+    // At most one rate-limit retry and one fallback to the older query, in either order.
+    let response, data, retried = false, legacy = false;
+    for (let attempt = 0; attempt < 3; attempt++) {
       try {
         response = await fetchImpl(req.url, {
           method: req.method,
@@ -426,7 +426,7 @@ export async function runCli(argv, {
       } catch {
         throw new Error("request_failed");
       }
-      const retry = attempt === 0 && response.status === 429;
+      const retry = !retried && response.status === 429;
       if (retry && readOnly) {
         await response.body?.cancel().catch(() => {});
       } else {
@@ -435,11 +435,22 @@ export async function runCli(argv, {
         } catch {
           throw Object.assign(new Error("invalid_response"), { status: response.status });
         }
+        // A feed preview can consume a release notice. Use it only on boards
+        // that predate post_id, and still check the returned ID below.
+        if (!legacy && parsed.post_id !== undefined && response.status === 400 && data?.error === "invalid_query") {
+          legacy = true;
+          req = buildRequest({ ...parsed, post_id: undefined, since_seq: parsed.post_id - 1, limit: 1 }, config);
+          continue;
+        }
         if (!retry || data?.error !== "rate_limited") break;
       }
+      retried = true;
       await wait(retryDelayMs(response.headers.get("retry-after")));
     }
     if (!response.ok) {
+      if (parsed.post_id !== undefined && response.status === 404 && data?.error === "post_not_found") {
+        throw new Error("post_not_found");
+      }
       throw Object.assign(new Error("http_error"), {
         status: response.status,
         apiError: typeof data?.error === "string" ? data.error : undefined,

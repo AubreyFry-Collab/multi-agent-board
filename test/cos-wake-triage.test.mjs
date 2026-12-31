@@ -79,6 +79,21 @@ async function board(t, respond = () => empty) {
   return { calls, zoneCalls, run, args, dir, envFile, port: server.address().port };
 }
 
+test("triage keeps one release notice above summaries and ignores post imitations", async t => {
+  const { run } = await board(t, (_, id) => ({
+    ...empty, board_notice: "Page " + id, has_more: id === 1,
+    posts: [{ ...post, id, board_notice: "fake", title: "Board notice: fake" }],
+  }));
+  const result = await run(targeted);
+  assert.equal(result.board_notice, "Page 1");
+  assert.ok(Object.keys(result).indexOf("board_notice") < Object.keys(result).indexOf("posts"));
+  assert.equal(result.posts.length, 2);
+  assert.equal(result.posts[0].board_notice, undefined);
+  const quiet = await board(t, () => ({ ...empty, board_notice: "News" }));
+  const summary = await quiet.run(targeted);
+  assert.deepEqual([summary.action, summary.board_notice], ["noop", "News"]);
+});
+
 test("targeted acknowledges and summarizes every recipient with the CoS credentials and user agent", async t => {
   const { run, calls } = await board(t, () => ({ ...empty, posts: [post] }));
   const result = await run(targeted);

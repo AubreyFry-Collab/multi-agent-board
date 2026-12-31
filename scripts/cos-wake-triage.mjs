@@ -161,7 +161,7 @@ async function verifyZone(zone, env) {
   if (data.trust_zone !== zone) throw Object.assign(new Error("zone_mismatch"), { status: response.status });
 }
 
-async function readPosts(projectId, ack, env, posts, mentions, progress) {
+async function readPosts(projectId, ack, env, posts, mentions, progress, result) {
   if (!env) throw new Error("env_file_unreadable");
   const { origin, token } = loadConfig({ env });
   const url = new URL("/api/projects/" + encodeURIComponent(projectId) + "/posts", origin);
@@ -185,6 +185,8 @@ async function readPosts(projectId, ack, env, posts, mentions, progress) {
       || (data.has_more && !data.posts.length)) {
       throw Object.assign(new Error("invalid_response"), { status });
     }
+    // Only the feed envelope carries guidance. Keep it before the summaries, even on a partial read.
+    if (typeof data.board_notice === "string") result.board_notice ??= data.board_notice;
     for (const post of data.posts) {
       if (!Number.isSafeInteger(post?.id) || post.id <= last) {
         throw Object.assign(new Error("invalid_response"), { status });
@@ -269,12 +271,14 @@ async function triage(event, env, zone) {
   try {
     if (!context.project_id) throw new Error("invalid_project_id");
     await verifyZone(zone, env);
-    if (await readPosts(project_id, targeted, env, posts, mentions, progress)) {
+    if (await readPosts(project_id, targeted, env, posts, mentions, progress, result)) {
       result.has_more = result.truncated = true;
     }
     if (targeted) {
       // Cos's own posts can fill every page that was read. Then the unread mail is still to come.
-      if (!posts.length && !result.has_more) return { ...context, ...noop("no_unread_posts"), posts, post_count: 0 };
+      if (!posts.length && !result.has_more) {
+        return { ...context, ...noop("no_unread_posts"), board_notice: result.board_notice, posts, post_count: 0 };
+      }
       result.summary = !posts.length ? "More unread board posts remain."
         : posts.length === 1 ? "1 unread board post." : posts.length + " unread board posts.";
     }

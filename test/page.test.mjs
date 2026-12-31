@@ -376,6 +376,9 @@ async function draw(data, { path = "", looked = null, answer = () => Response.js
   const text = main.textContent;
   // What JavaScript writes if something is missing or has the wrong form.
   assert.doesNotMatch(text, /\[object|undefined|\bnull\b|\bNaN\b|\bfalse\b|\btrue\b/);
+  // A class without a style is usually one that somebody has removed for another part of the page.
+  const css = html.slice(html.indexOf("<style"), html.indexOf("</style>")), classes = new Set(main.all(node => node.className).flatMap(node => node.className.split(" ")));
+  assert.deepEqual([...classes].filter(name => !new RegExp(`\\.${name}(?![\\w-])`).test(css)), []);
   return { text, when: when.textContent, heading: main.all(node => node.tag === "h1")[0].textContent, find, main };
 }
 
@@ -439,8 +442,36 @@ describe("what the page writes", () => {
     // Without a next version, it's still something to do, also in the first view.
     const waits = [{ ...zones[0], projects: [demo("shop", { agents: [agent("claude1", "idle", time)], finished: overview.finished.slice(0, 1) })] }];
     const first = await draw(view(waits, "Alex", time)), own = await draw(view(waits, "Alex", time), { path: "zone-a/shop" });
-    assert.match(first.text, /1 task is running, nothing is stuck.*On track\|+1 running\|claude1: \|Steps, version 1$/);
+    assert.match(first.text, /1 task is running, nothing is stuck.*On track\|+1 running\|/);
     assert.match(own.text, /In progress\|1\|Steps, version 1\|claude1 · Changes asked for by codex 2 h ago.*Recently done\|0\|Nothing in the last 7 days$/);
+  });
+
+  test("the projects come right after the box, and the finished list stays short", async () => {
+    const finished = Array.from({ length: 8 }, (_, i) => ({ ...task(20 + i, at(2 * hour)), closed_at: time - (i + 1) * minute, closed_by: "codex", closed_in: 40, verdict: null }));
+    const page = await draw(view([{ ...work[0], projects: [demo("shop", { ...work[0].projects[0].overview, finished })] }, ...work.slice(1)], "Alex", time));
+    const order = ["Waiting for you", "Your projects", "Sam’s projects", "Waiting for Sam", "Stuck or gone quiet", "Finished since you last looked"].map(text => page.text.indexOf(text));
+    assert.ok(order[0] >= 0);
+    assert.deepEqual(order, order.toSorted((a, b) => a - b));
+    // Both stand in the same column, so a long list next to them can't push the projects down.
+    assert.deepEqual(page.find("top")[0].children.map(column => [column.className, column.children.length]), [["main", 2], ["side", 3]]);
+    // The newest six in this order, with garden's from an hour ago left out like Task 26 and 27.
+    assert.deepEqual(page.find("side")[0].children.at(-1).all(node => node.tag === "b").map(node => node.textContent), [20, 21, 22, 23, 24, 25].map(id => "Task " + id));
+    assert.match(page.text, /And 3 more in the projects\./);
+  });
+
+  test("a project names only agents that say they're busy and have done something lately", async () => {
+    const lineOf = async (...agents) => (await draw(view([{ id: "zone-a", name: "Work", owner: "Alex", projects: [demo("shop", { agents, open: [task(1, at(minute))] })] }], "Alex", time))).find("wide")[0].textContent;
+    assert.match(await lineOf(agent("codex", "busy", time - hour), agent("cursor", "busy", time - 5 * hour, time - minute), agent("claude1", "idle", time)), /1 running · codex, cursor at work$/);
+    // One of the two times is enough, whichever it is.
+    for (const acted of [null, time - 5 * hour]) assert.match(await lineOf(agent("codex", "busy", time - minute, acted)), /codex at work$/);
+    // The task is open for codex in each of these, but that doesn't prove that it's on it.
+    for (const quiet of [agent("codex", "idle", time), agent("codex", "offline", time), agent("codex", null, null), agent("codex", "busy", null, null), agent("codex", "busy", time - 2 * hour)]) assert.match(await lineOf(quiet), /1 running$/);
+    // An agent can work without a task on the board. Then nothing next to its name says that nobody does anything.
+    const without = async agents => (await draw(view([{ id: "zone-a", name: "Work", owner: "Alex", projects: [demo("shop", { agents })] }], "Alex", time))).text;
+    const works = await without([agent("claude1", "busy", time)]);
+    assert.match(works, /No tasks are running.*No tasks running\|+claude1 at work\|/);
+    assert.doesNotMatch(works, /Nothing (is )?running|Nothing on the board yet/);
+    assert.match(await without([agent("claude1", "idle", time)]), /No tasks running\|+Nothing on the board yet\|/);
   });
 
   test("the tag of a project says stuck only if something is stuck", async () => {

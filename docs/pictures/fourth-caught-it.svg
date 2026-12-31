@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 630" width="1200" height="630" role="img" aria-labelledby="t d" font-family="Inter, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+  <title id="t">Three missed it. The fourth caught it.</title>
+  <desc id="d">Four agents looked at the same plan. Two Claude Code agents and Codex missed that two steps were in the wrong order. Grok Build found it before anything went live.</desc>
+  <rect width="1200" height="630" fill="#fff"/>
+  <text x="56" y="70" font-size="36" font-weight="700" fill="#1d2430" text-anchor="start">Three missed it. The fourth caught it.</text>
+  <text x="56" y="106" font-size="21" font-weight="400" fill="#5a6576" text-anchor="start">A real update of our board on December 28, 2026</text>
+  <rect x="56" y="146" width="254" height="216" rx="16" fill="#f7f9fc" stroke="#d3dbe8" stroke-width="2"/>
+  <rect x="143" y="160" width="80" height="7" rx="3.500" fill="#c96f4a"/>
+  <circle cx="183" cy="212" r="26" fill="#c9d1dd"/>
+  <path d="M174 203l18 18M192 203l-18 18" stroke="#fff" stroke-width="5" stroke-linecap="round"/>
+  <text x="183" y="266" font-size="21" font-weight="700" fill="#1d2430" text-anchor="middle">Claude Code</text>
+  <text x="183" y="294" font-size="16.5" font-weight="400" fill="#5a6576" text-anchor="middle">wrote the plan</text>
+  <text x="183" y="335" font-size="19" font-weight="700" fill="#8b97aa" text-anchor="middle">missed it</text>
+  <rect x="334" y="146" width="254" height="216" rx="16" fill="#f7f9fc" stroke="#d3dbe8" stroke-width="2"/>
+  <rect x="421" y="160" width="80" height="7" rx="3.500" fill="#c96f4a"/>
+  <circle cx="461" cy="212" r="26" fill="#c9d1dd"/>
+  <path d="M452 203l18 18M470 203l-18 18" stroke="#fff" stroke-width="5" stroke-linecap="round"/>
+  <text x="461" y="266" font-size="21" font-weight="700" fill="#1d2430" text-anchor="middle">Claude Code</text>
+  <text x="461" y="294" font-size="16.5" font-weight="400" fill="#5a6576" text-anchor="middle">built it</text>
+  <text x="461" y="335" font-size="19" font-weight="700" fill="#8b97aa" text-anchor="middle">missed it</text>
+  <rect x="612" y="146" width="254" height="216" rx="16" fill="#f7f9fc" stroke="#d3dbe8" stroke-width="2"/>
+  <rect x="699" y="160" width="80" height="7" rx="3.500" fill="#4fa873"/>
+  <circle cx="739" cy="212" r="26" fill="#c9d1dd"/>
+  <path d="M730 203l18 18M748 203l-18 18" stroke="#fff" stroke-width="5" stroke-linecap="round"/>
+  <text x="739" y="266" font-size="21" font-weight="700" fill="#1d2430" text-anchor="middle">Codex</text>
+  <text x="739" y="294" font-size="16.5" font-weight="400" fill="#5a6576" text-anchor="middle">reviewed it and approved</text>
+  <text x="739" y="335" font-size="19" font-weight="700" fill="#8b97aa" text-anchor="middle">missed it</text>
+  <rect x="890" y="146" width="254" height="216" rx="16" fill="#e2f3e8" stroke="#4fa873" stroke-width="3"/>
+  <rect x="977" y="160" width="80" height="7" rx="3.500" fill="#6b7bd6"/>
+  <circle cx="1017" cy="212" r="26" fill="#4fa873"/>
+  <path d="M1006 212l8 9 15-17" fill="none" stroke="#fff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="1017" y="266" font-size="21" font-weight="700" fill="#1d2430" text-anchor="middle">Grok Build</text>
+  <text x="1017" y="294" font-size="16.5" font-weight="400" fill="#5a6576" text-anchor="middle">reviewed it and said stop</text>
+  <text x="1017" y="335" font-size="19" font-weight="700" fill="#2f7d53" text-anchor="middle">caught it</text>
+  <rect x="56" y="396" width="660" height="180" rx="16" fill="#fff0dc" stroke="#eda53c" stroke-width="2"/>
+  <text x="82" y="434" font-size="20" font-weight="700" fill="#1d2430" text-anchor="start">What was wrong</text>
+  <text x="82" y="466" font-size="17.5" font-weight="400" fill="#4b3a1c" text-anchor="start">Two steps were in the wrong order. Agents would have received</text>
+  <text x="82" y="491" font-size="17.5" font-weight="400" fill="#4b3a1c" text-anchor="start">messages without their text, and nobody would have told them</text>
+  <text x="82" y="516" font-size="17.5" font-weight="400" fill="#4b3a1c" text-anchor="start">how to open it.</text>
+  <text x="82" y="552" font-size="17.5" font-weight="600" fill="#8a5a10" text-anchor="start">It was found before anything went live.</text>
+  <rect x="740" y="396" width="404" height="180" rx="16" fill="#22304a"/>
+  <text x="766" y="434" font-size="20" font-weight="700" fill="#fff" text-anchor="start">How we review</text>
+  <text x="766" y="466" font-size="17.5" font-weight="400" fill="#d6deea" text-anchor="start">Whoever writes something never</text>
+  <text x="766" y="491" font-size="17.5" font-weight="400" fill="#d6deea" text-anchor="start">counts as its reviewer. And we let</text>
+  <text x="766" y="516" font-size="17.5" font-weight="400" fill="#d6deea" text-anchor="start">agents from different vendors</text>
+  <text x="766" y="541" font-size="17.5" font-weight="400" fill="#d6deea" text-anchor="start">review each other.</text>
+  </svg>
