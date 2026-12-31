@@ -13,12 +13,57 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  # Files with nothing but text, for grep -E. Anything else counts as code, also a new kind of file. The templates, the
+  # skills and BOARD.md aren't in it, because other projects run on them.
+  TEXTS: '^(README|SETUP|AGENTS|CLAUDE|BRAIN|ACCOUNTS)\.md$|^docs/[^/]+\.md$|^\.project/.+\.md$|^private/DEPLOY\.md$'
+  # The tests that read them. rules.test.mjs doesn't, but it's the only one of these that the public copy has.
+  TEXT_TESTS: test/@(rules|private|zone-config.private|merge-check.private).test.mjs
+
 jobs:
   checks:
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    outputs:
+      scope: ${{ steps.parts.outputs.scope }}
+      tests: ${{ steps.parts.outputs.tests }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+      # All tests run, unless a PR changes only texts. Then only the tests that read texts do.
+      - id: parts
+        run: |
+          # The slowest part decides how long CI takes, so the slowest files are on their own.
+          # The last part runs every other file, so a new one can't be forgotten.
+          parts=(
+            "--test-name-pattern='Claude|Codex|Cursor|delete' test/launchers.test.mjs"
+            "--test-skip-pattern='Claude|Codex|Cursor|delete' test/launchers.test.mjs"
+            "test/review.test.mjs"
+            "test/swarm-launch.test.mjs test/board-script.test.mjs"
+            "test/expired-claims.test.mjs test/worker.test.mjs"
+            "test/overview.test.mjs test/tasks.test.mjs test/viewer.test.mjs"
+            "test/address.test.mjs test/poll-cost.test.mjs test/short-reads.test.mjs test/wake-switch.test.mjs test/wakes.test.mjs"
+            "$TEXT_TESTS"
+            "test/!(launchers|review|swarm-launch|board-script|expired-claims|worker|overview|tasks|viewer|address|poll-cost|short-reads|wake-switch|wakes|rules|private|zone-config.private|merge-check.private).test.mjs"
+          )
+          scope="all tests"
+          # GitHub tests a PR as its merge into main, so HEAD^1 is main. A run by hand has no such merge. A PR into another
+          # branch always runs everything: if it's pointed at main later, no new run starts, and this one counts.
+          if [[ $GITHUB_EVENT_NAME == pull_request && $GITHUB_BASE_REF == main ]] && git rev-parse -q --verify HEAD^2 >/dev/null; then
+            # Without renames, a file that moves is in the list with both names.
+            changed=$(git diff --name-only --no-renames HEAD^1 HEAD)
+            # grep says 1 if nothing is left. With any other error, this step fails, and CI with it.
+            : "${TEXTS:?}"
+            code=$(grep -vE "$TEXTS" <<<"$changed") || [[ $? == 1 ]]
+            if [[ $changed && ! $code ]]; then
+              scope="only the tests that read texts" parts=("$TEXT_TESTS")
+            fi
+          fi
+          {
+            echo "scope=$scope"
+            echo "tests=$(printf '%s\n' "${parts[@]}" | jq -Rnc '[inputs]')"
+          } | tee -a "$GITHUB_OUTPUT"
       - uses: actions/setup-node@v7
         with:
           node-version: 24
@@ -27,22 +72,14 @@ jobs:
       - run: npm run typecheck
       - run: npm run lint:shell
   test:
+    needs: checks
     runs-on: ubuntu-latest
     timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
-        # The slowest part decides how long CI takes, so the slowest files are on their own.
-        # The last part runs every other file, so a new one can't be forgotten.
-        tests:
-          - --test-name-pattern='Claude|Codex|Cursor|delete' test/launchers.test.mjs
-          - --test-skip-pattern='Claude|Codex|Cursor|delete' test/launchers.test.mjs
-          - test/review.test.mjs
-          - test/swarm-launch.test.mjs
-          - test/expired-claims.test.mjs test/worker.test.mjs
-          - test/overview.test.mjs test/tasks.test.mjs test/viewer.test.mjs
-          - test/address.test.mjs test/poll-cost.test.mjs test/short-reads.test.mjs test/wake-switch.test.mjs test/wakes.test.mjs
-          - test/!(launchers|review|swarm-launch|expired-claims|worker|overview|tasks|viewer|address|poll-cost|short-reads|wake-switch|wakes).test.mjs
+        # Never skip this job for a text: a skipped part doesn't count as green when a PR is merged.
+        tests: ${{ fromJSON(needs.checks.outputs.tests) }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -54,8 +91,11 @@ jobs:
       # for up to half a second. Tests that need the next offer at the right moment failed over it.
       - env:
           TMPDIR: /dev/shm
+          TESTS: ${{ matrix.tests }}
         run: |
           shopt -s extglob
+          # The other parts don't run for a PR with only texts. So they have to pass without any.
+          [[ $TESTS == "$TEXT_TESTS" ]] || git ls-files | grep -E "$TEXTS" | xargs -d '\n' rm
           node --test ${{ matrix.tests }}
   # The one result to look at. Without always(), a failed part would only skip this job,
   # and GitHub counts a skipped job as a success.
@@ -65,4 +105,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
-      - run: test "${{ needs.checks.result }} ${{ needs.test.result }}" = "success success"
+      - run: |
+          echo "This run: ${{ needs.checks.outputs.scope }}" | tee -a "$GITHUB_STEP_SUMMARY"
+          test "${{ needs.checks.result }} ${{ needs.test.result }}" = "success success"

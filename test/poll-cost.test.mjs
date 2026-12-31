@@ -84,7 +84,8 @@ test("idle polling and empty agent reads stay flat through 10,000 posts and a Wo
     assert.deepEqual(read.registry, []);
     assert.deepEqual(read.data, { posts: [], has_more: false, last_read_seq: size, offers: [], offers_more: 0 });
     assert.equal(read.written, 0);
-    assert.ok(read.read <= 3, `empty board_read read ${read.read} rows`);
+    // One more indexed settings lookup checks the release notice for this seat.
+    assert.ok(read.read <= 4, `empty board_read read ${read.read} rows`);
 
     // Going busy -> idle still visits the finished grabs to schedule new slots.
     // Bound that separate write path to one read per grab plus fixed overhead.

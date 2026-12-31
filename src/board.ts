@@ -2,6 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import { isAgent, type AgentId } from "./auth";
 import { error, inTime, overviewLimits, readLimits, reply, type Args, type Env, type Overview, type Wakes } from "./contract";
 import type { Reported } from "./registry";
+import { boardNotice, version } from "./releases";
 import { validSession } from "./sessions.mjs";
 import { place, verdictOf, type Card } from "./tasks";
 
@@ -409,6 +410,9 @@ export class ProjectBoard extends DurableObject<Env> {
 
   private updateAvailability(previous: Agent | undefined, agent: Agent) {
     const { agent_id: id, updated_at: now } = agent;
+    if (agent.session_id && !sameSessionId(agent.harness, previous?.session_id ?? "", agent.session_id)) {
+      this.sql.exec("DELETE FROM settings WHERE key = ?", "notice:" + id);
+    }
     if (id === "cos") return;
     if (this.eligible(agent)) {
       if (previous && this.eligible(previous)) return;
@@ -620,12 +624,32 @@ export class ProjectBoard extends DurableObject<Env> {
     return { ...reply({ posts, not_found, did_not_fit }), archived: this.archived() };
   }
 
+  // Synchronous with the read below. A second reader can't slip in before we record
+  // the first response. Only count assembled pages, without advancing any cursor.
+  private notice(agent: AgentId) {
+    const key = "notice:" + agent;
+    const value = this.sql.exec<{ value: string }>("SELECT value FROM settings WHERE key = ?", key).toArray()[0]?.value;
+    const seen: { version: string; count: number; at: number } | undefined = value ? JSON.parse(value) : undefined;
+    const now = Date.now();
+    const current = seen?.version === version ? seen : undefined;
+    if (current && (current.count >= 3 || now < current.at + 60_000)) return;
+    const count = (current?.count ?? 0) + 1;
+    return () => {
+      try {
+        this.sql.exec("INSERT OR REPLACE INTO settings VALUES (?, ?)", key, JSON.stringify({ version, count, at: now }));
+      } catch {
+        // A full store may repeat a notice. Don't lose the page.
+        console.error("notice_not_saved");
+      }
+    };
+  }
+
   // Assemble the whole response first, then record the receipt for exactly the last
   // post in it. A read that fails while it is assembled writes no receipt for its page.
   // Only the tool layer asks for short posts, and only on a board that is active there.
   // An explicit since_seq always returns whole posts: agents open and recover posts with
   // it, and scripts outside this repository rely on it.
-  read(reader: AgentId | null, args: Args<"board_read">, shorten = false) {
+  read(reader: AgentId | null, args: Args<"board_read">, registryActive = false) {
     const { since_seq, limit = 100, ack = true, max_bytes = readLimits.defaultBytes, ack_through } = args;
     // Only an agent has a cursor, offers and receipts.
     const agent = reader && isAgent(reader) ? reader : null;
@@ -645,8 +669,10 @@ export class ProjectBoard extends DurableObject<Env> {
     // the budget.
     const pending = agent ? this.offered(agent) : null;
     let listed = fitOffers(pending?.candidates ?? [], Math.floor(max_bytes / 8));
-    let room = max_bytes - envelopeBytes - listed.bytes;
-    const isShort = (row: Post) => shorten && since_seq === undefined && active && agent !== null
+    const recordNotice = agent && registryActive && active && this.notice(agent);
+    const notice = recordNotice ? { board_notice: boardNotice } : {};
+    let room = max_bytes - envelopeBytes - listed.bytes - (recordNotice ? jsonBytes(notice) : 0);
+    const isShort = (row: Post) => registryActive && since_seq === undefined && active && agent !== null
       && row.to !== agent && row.to !== "any" && (row.to !== "all" || row.author === agent);
     const posts: { id: number }[] = [];
     let has_more = false;
@@ -671,7 +697,8 @@ export class ProjectBoard extends DurableObject<Env> {
     // A page starting beyond the cursor leaves a gap in the receipt.
     // An archived board never records receipts, even for a read that raced the archive.
     if (agent && ack && last && from <= cursor && active) cursor = this.advance(agent, cursor, last.id);
-    return { ...reply({ posts, has_more, last_read_seq: cursor, ...offered }), archived };
+    if (recordNotice) recordNotice();
+    return { ...reply({ ...notice, posts, has_more, last_read_seq: cursor, ...offered }), archived };
   }
 
   // The only place a receipt is written. The cursor never moves backward.

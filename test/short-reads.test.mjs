@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import { localWorker } from "./worker.mjs";
+import { boardNotice } from "../src/releases.ts";
 
 // A read from an agent's own cursor shortens the posts that are not for it. No agent may
 // miss a post because of that, and every post can still be opened whole.
@@ -63,7 +64,8 @@ describe("short reads and opening one post", () => {
 
     const all = (await h.read("admin", p)).posts;
     assert.ok(all.every(post => post.body === text && !Object.hasOwn(post, "body_omitted")));
-    const preview = await h.read("claude1", p, "?ack=false");
+    const { board_notice, ...preview } = await h.read("claude1", p, "?ack=false");
+    assert.equal(board_notice, boardNotice);
     assert.deepEqual((await h.mcpRead("claude1", { project_id, ack: false })).structuredContent, preview);
     const page = await h.read("claude1", p);
     assert.deepEqual(page.posts, preview.posts);

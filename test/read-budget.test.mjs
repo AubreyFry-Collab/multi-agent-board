@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import { localWorker } from "./worker.mjs";
+import { boardNotice } from "../src/releases.ts";
 
 // Regression tests for the pre-publication review of board_read: a read stays within a
 // byte budget, lists a bounded number of offers, and never acknowledges a post it did
@@ -113,6 +114,8 @@ describe("byte-budgeted reads, bounded offers and receipts", () => {
     const project_id = "max-bytes";
     const p = await h.create(project_id);
     for (let i = 0; i < 30; i++) await h.post(p, "all", "x".repeat(1000));
+    // Compare pages after the first read has shown the release notice.
+    assert.equal((await h.read("claude1", p, "?ack=false")).data.board_notice, boardNotice);
     async function preview(max_bytes) {
       const query = max_bytes === undefined ? "?ack=false" : `?ack=false&max_bytes=${max_bytes}`;
       const rest = await h.read("claude1", p, query);
@@ -257,7 +260,9 @@ describe("byte-budgeted reads, bounded offers and receipts", () => {
     const roomy = await h.read("claude1", p, `?ack=false&max_bytes=${maxBudget}`);
     assert.deepEqual([roomy.data.offers, roomy.data.offers_more], [rows, 0]);
     assert.ok(roomy.bytes <= maxBudget, `${roomy.bytes} bytes`);
-    assert.deepEqual((await h.mcpRead("claude1", { project_id, ack: false, max_bytes: maxBudget })).data, roomy.data);
+    const { board_notice, ...page } = roomy.data;
+    assert.equal(board_notice, boardNotice);
+    assert.deepEqual((await h.mcpRead("claude1", { project_id, ack: false, max_bytes: maxBudget })).data, page);
 
     // Once posts fill the page, offers fall back to their guaranteed eighth of it.
     for (let i = 0; i < 90; i++) await h.post(p, "all", "backlog ".repeat(12));
@@ -499,9 +504,10 @@ describe("byte-budgeted reads, bounded offers and receipts", () => {
     for (let i = 0; i < 7; i++) await h.post(p, "all");
     const next = through => h.read("cursor", p, "?ack=false&limit=3" + (through ? `&ack_through=${through}` : ""))
       .then(r => r.data);
-    const first = await next();
+    const { board_notice, ...first } = await next();
+    assert.equal(board_notice, boardNotice);
     assert.deepEqual([ids(first.posts), first.has_more, first.last_read_seq], [[1, 2, 3], true, 0]);
-    // The response is lost before the client processes it, so it asks again and gets the same page.
+    // The client gets the same posts again. The release notice has its own clock.
     assert.deepEqual(await next(), first);
     // Once processed, the next call confirms it and receives the following page.
     const second = await next(3);
@@ -542,6 +548,7 @@ describe("byte-budgeted reads, bounded offers and receipts", () => {
     await h.register(p, "claude1");
     for (let i = 0; i < 12; i++) await h.post(p, i % 3 ? "all" : "any", "y".repeat(700));
     await h.post(p, "any", big.euro);
+    assert.equal((await h.mcpRead("claude1", { project_id, ack: false })).data.board_notice, boardNotice);
     for (const args of [
       { ack: false }, { ack: false, max_bytes: 4096 }, { ack: false, max_bytes: maxBudget, limit: 100 },
       { ack: false, limit: 5, since_seq: 3, max_bytes: 8192 }, { ack: false, ack_through: 2, max_bytes: 5000 },
@@ -590,6 +597,7 @@ test("a read that fails while its response is assembled leaves the cursor where 
   assert.ok(await h.woken("assembly", "claude1"));
   const page = (await h.read("claude1", p)).data;
   assert.deepEqual([ids(page.posts), page.last_read_seq], [[1, 2, 3], 3]);
+  assert.equal(page.board_notice, boardNotice);
   assert.equal(page.posts[0].body, "directed work");
   assert.ok(!await h.woken("assembly", "claude1"));
 });
@@ -628,6 +636,7 @@ test("an archived project acknowledges nothing even when its board was never mar
     const rest = await h.read("claude1", p, "?" + new URLSearchParams(Object.entries(args).map(([key, value]) => [key, String(value)])));
     const mcp = await h.mcpRead("claude1", { project_id, ...args });
     for (const { data } of [rest, mcp]) {
+      assert.equal(data.board_notice, undefined);
       assert.deepEqual([ids(data.posts), data.last_read_seq], [[2, 3], 1], JSON.stringify(args));
     }
   }

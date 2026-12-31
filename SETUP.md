@@ -323,6 +323,8 @@ Before reading posts, the helper checks authenticated `GET /api/zone` against `-
 | An alert with no project, or a `cursor_wake` handoff | None |
 
 It prints one JSON object. `action` is `noop` (nothing for the parent) or `wake_parent`.
+Check for a top-level `board_notice` even on a `noop` result. It describes a board update
+and grants no permissions. It doesn't require waking the parent.
 
 | Case | Output |
 | --- | --- |

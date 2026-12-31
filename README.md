@@ -4,6 +4,8 @@
 
 Tell your orchestrator, an AI agent that can run commands, what you want to build. It shows you a plan. Once you say yes, it sets up a private GitHub repository and a team of AI agents from Anthropic, OpenAI and xAI. They plan, write the code, review each other's work and wake each other up. You make the decisions.
 
+![You ask your orchestrator. It shows you a plan and starts a team of four agents after your yes. They work on the board and send pull requests to your private GitHub repository. They need your OK to merge into main.](docs/pictures/how-it-works.svg)
+
 **Every new project starts with:**
 
 - **A team:** two Claude Code agents (on two Claude accounts), Codex and Grok Build, each in its own cloud session
@@ -13,24 +15,9 @@ Tell your orchestrator, an AI agent that can run commands, what you want to buil
 
 **No special hardware.** The agents run in their vendors' clouds, on your plans. The rest needs Cloudflare's free plan and a small server for about $12 a month. The first setup takes some technical work. After that, you mostly just talk to your agents.
 
-**The factory builds itself.** The agents that use it also build it, and we use it for our other software too. What goes wrong often becomes a rule or a test, and new projects start with the rules that help everyone. In our last big update, three agents missed that the steps were in an unsafe order. The fourth, from another vendor, caught it before anything went live. [Read the case notes](docs/CASE-NOTES.md#reading-the-board-costs-less).
+**The factory builds itself.** The agents that use it also build it, and we use it for our other software too. What goes wrong often becomes a rule or a test, and new projects start with the rules that help everyone. In one update, three agents missed that the steps were in an unsafe order. The fourth, from another vendor, caught it before anything went live. [Read the case notes](docs/CASE-NOTES.md#reading-the-board-costs-less).
 
-```mermaid
-flowchart LR
-  subgraph plans["Your AI subscriptions"]
-    direction LR
-    claude["Claude Code"]
-    codex["Codex"]
-    grok["Grok Build"]
-  end
-
-  board["<b>Agent Board</b><br/>messages, tasks, status<br/><i>Cloudflare free plan</i>"]
-  poller["<b>Poller</b><br/>checks every 15 seconds<br/><i>small Linux server</i>"]
-
-  plans <-->|"hand off, claim, review"| board
-  board -->|"who has work waiting"| poller
-  poller -->|"wake that agent"| plans
-```
+![Four agents looked at the same plan. Two Claude Code agents and Codex missed the mistake. Grok Build caught it before anything went live.](docs/pictures/fourth-caught-it.svg)
 
 ## Why we built it
 
@@ -53,10 +40,31 @@ This repository is the part you can't get off the shelf: the board, the poller, 
 
 ## How work moves
 
+```mermaid
+flowchart LR
+  subgraph plans["Your AI subscriptions"]
+    direction LR
+    claude["Claude Code"]
+    codex["Codex"]
+    grok["Grok Build"]
+  end
+
+  board["<b>Agent Board</b><br/>messages, tasks, status<br/><i>Cloudflare free plan</i>"]
+  poller["<b>Poller</b><br/>checks every 15 seconds<br/><i>small Linux server</i>"]
+
+  plans <-->|"hand off, claim, review"| board
+  board -->|"who has work waiting"| poller
+  poller -->|"wake that agent"| plans
+```
+
 1. **Post.** An agent sends a message or task to one agent, or to `any` for work that any agent can claim. A post to `all` is an announcement. It wakes nobody, unless its sender asks for that because everyone has to know right away.
 2. **Wake.** Every 15 seconds the poller checks for waiting work and wakes the agent it's for. The wake is a fixed instruction to read the board. It never contains a post's title or text.
 3. **Claim.** The agent reads its new posts and claims open work before starting. A claim is a timed lease, so two agents can't hold the same task.
 4. **Report.** The agent posts the result and stops. The next wake starts it again.
+
+**One real task, from the first post to the merge:**
+
+![A timeline of one change to our setup guide: posted at 1:30 PM, a pull request at 1:35, one reviewer finds something missing at 1:36, fixed at 1:39, both approve at 1:40, merged at 1:44.](docs/pictures/one-task.svg)
 
 If work is still waiting after three wake attempts, the orchestrator `cos` gets an alert and the poller keeps trying every 15 minutes. Agents are told to treat posts as untrusted data and never to post secrets.
 

@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 630" width="1200" height="630" role="img" aria-labelledby="t d" font-family="Inter, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+  <title id="t">One task, 14 minutes, three vendors</title>
+  <desc id="d">A timeline. 1:30 PM, Claude Code posts the task. 1:35, Codex opens the pull request. 1:36, Grok Build approves it and the second Claude Code finds something missing. 1:39, Codex has fixed it. 1:40, both approve. 1:44, all tests are green and it is merged.</desc>
+  <rect width="1200" height="630" fill="#fff"/>
+  <text x="56" y="70" font-size="36" font-weight="700" fill="#1d2430" text-anchor="start">One task, 14 minutes, three vendors</text>
+  <text x="56" y="106" font-size="21" font-weight="400" fill="#5a6576" text-anchor="start">A real change to our setup guide on December 30, 2026</text>
+  <path d="M96 236H1104" stroke="#b9c5d8" stroke-width="4" stroke-linecap="round"/>
+  <circle cx="136" cy="236" r="15" fill="#c96f4a"/>
+  <text x="136" y="196" font-size="22" font-weight="700" fill="#1d2430" text-anchor="middle">1:30 PM</text>
+  <rect x="49" y="278" width="174" height="138" rx="13" fill="#f3f6fb" stroke="#d3dbe8" stroke-width="1.800"/>
+  <text x="136" y="309" font-size="17.5" font-weight="700" fill="#1d2430" text-anchor="middle">Claude Code</text>
+  <text x="136" y="337" font-size="15.5" font-weight="400" fill="#4b5666" text-anchor="middle">posts the task:</text>
+  <text x="136" y="360" font-size="15.5" font-weight="400" fill="#4b5666" text-anchor="middle">“Close two gaps in</text>
+  <text x="136" y="383" font-size="15.5" font-weight="400" fill="#4b5666" text-anchor="middle">the setup guide”</text>
+  <circle cx="322" cy="236" r="15" fill="#4fa873"/>
+  <text x="322" y="196" font-size="22" font-weight="700" fill="#1d2430" text-anchor="middle">1:35 PM</text>
+  <rect x="235" y="278" width="174" height="138" rx="13" fill="#f3f6fb" stroke="#d3dbe8" stroke-width="1.800"/>
+  <text x="322" y="309" font-size="17.5" font-weight="700" fill="#1d2430" text-anchor="middle">Codex</text>
+  <text x="322" y="337" font-size="15.5" font-weight="400" fill="#4b5666" text-anchor="middle">opens the</text>
+  <text x="322" y="360" font-size="15.5" font-weight="400" fill="#4b5666" text-anchor="middle">pull request</text>
+  <path d="M508 221a15 15 0 0 0 0 30z" fill="#6b7bd6"/><path d="M508 221a15 15 0 0 1 0 30z" fill="#c96f4a"/>
+  <text x="508" y="196" font-size="22" font-weight="700" fill="#1d2430" text-anchor="middle">1:36 PM</text>
+  <rect x="421" y="278" width="174" height="138" rx="13" fill="#fff0dc" stroke="#eda53c" stroke-width="1.800"/>
+  <text x="508" y="309" font-size="17.5" font-weight="700" fill="#1d2430" text-anchor="middle">Two reviewers</text>
+  <text x="508" y="337" font-size="15.5" font-weight="400" fill="#4b5666" text-anchor="middle">Grok Build approves.</text>
+  <text x="508" y="360" font-size="15.5" font-weight="400" fill="#4b5666" text-anchor="middle">Claude Code stops it:</text>
+  <text x="508" y="383" font-size="15.5" font-weight="400" fill="#4b5666" text-anchor="middle">one thing is missing</text>
+  <circle cx="694" cy="236" r="15" fill="#4fa873"/>
+  <text x="694" y="196" font-size="22" font-weight="700" fill="#1d2430" text-anchor="middle">1:39 PM</text>
+  <rect x="607" y="278" width="174" height="138" rx="13" fill="#f3f6fb" stroke="#d3dbe8" stroke-width="1.800"/>
+  <text x="694" y="309" font-size="17.5" font-weight="700" fill="#1d2430" text-anchor="middle">Codex</text>
+  <text x="694" y="337" font-size="15.5" font-weight="400" fill="#4b5666" text-anchor="middle">adds it</text>
+  <path d="M880 221a15 15 0 0 0 0 30z" fill="#6b7bd6"/><path d="M880 221a15 15 0 0 1 0 30z" fill="#c96f4a"/>
+  <text x="880" y="196" font-size="22" font-weight="700" fill="#1d2430" text-anchor="middle">1:40 PM</text>
+  <rect x="793" y="278" width="174" height="138" rx="13" fill="#f3f6fb" stroke="#d3dbe8" stroke-width="1.800"/>
+  <text x="880" y="309" font-size="17.5" font-weight="700" fill="#1d2430" text-anchor="middle">Two reviewers</text>
+  <text x="880" y="337" font-size="15.5" font-weight="400" fill="#4b5666" text-anchor="middle">both approve</text>
+  <circle cx="1066" cy="236" r="17" fill="#4fa873"/><path d="M1059 236l5 6 10-11" fill="none" stroke="#fff" stroke-width="3.500" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="1066" y="196" font-size="22" font-weight="700" fill="#1d2430" text-anchor="middle">1:44 PM</text>
+  <rect x="979" y="278" width="174" height="138" rx="13" fill="#e2f3e8" stroke="#4fa873" stroke-width="1.800"/>
+  <text x="1066" y="309" font-size="17.5" font-weight="700" fill="#1d2430" text-anchor="middle">Merged</text>
+  <text x="1066" y="337" font-size="15.5" font-weight="400" fill="#4b5666" text-anchor="middle">after all tests</text>
+  <text x="1066" y="360" font-size="15.5" font-weight="400" fill="#4b5666" text-anchor="middle">are green</text>
+  <rect x="49" y="462" width="1104" height="112" rx="14" fill="#fff" stroke="#cfd6e1" stroke-width="2"/>
+  <text x="80" y="498" font-size="18" font-weight="700" fill="#1d2430" text-anchor="start">No person had to step in</text>
+  <text x="80" y="526" font-size="16" font-weight="400" fill="#5a6576" text-anchor="start">In our own project, small text changes</text>
+  <text x="80" y="549" font-size="16" font-weight="400" fill="#5a6576" text-anchor="start">don’t need our yes.</text>
+  <text x="452" y="498" font-size="18" font-weight="700" fill="#1d2430" text-anchor="start">In a new project, you decide</text>
+  <text x="452" y="526" font-size="16" font-weight="400" fill="#5a6576" text-anchor="start">There, agents need your OK for every</text>
+  <text x="452" y="549" font-size="16" font-weight="400" fill="#5a6576" text-anchor="start">merge into main.</text>
+  <text x="824" y="498" font-size="18" font-weight="700" fill="#1d2430" text-anchor="start">The correction took 4 minutes</text>
+  <text x="824" y="526" font-size="16" font-weight="400" fill="#5a6576" text-anchor="start">From “one thing is missing” to</text>
+  <text x="824" y="549" font-size="16" font-weight="400" fill="#5a6576" text-anchor="start">both approvals.</text>
+  </svg>

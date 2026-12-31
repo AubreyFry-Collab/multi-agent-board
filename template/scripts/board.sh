@@ -191,7 +191,9 @@ def as_task: $mode == "wake" and .to == "any" and (offered | not)
       + ($pages[-1].offers_more // 0 | if . > 0 then ", and \(.) more after these" else "" end) + "." end),
   (if $count == 1 then empty else "This is part \($part) of \($count)."
     + (if $part < $count then " Next: scripts/board.sh \($again) --part \($part + 1)" else "" end) end),
-  ($notes | select(. != "")), "", $parts[$part - 1]
+  ($notes | select(. != "")),
+  (if $part == 1 then first($pages[].board_notice | strings | "Board notice: " + clean) else empty end),
+  "", $parts[$part - 1]
 '
 # show MODE ABOUT NOTES AGAIN: prints one part of $pages. Sets $parts, the number of parts, and $end, the last post.
 show() {

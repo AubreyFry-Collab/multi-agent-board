@@ -107,6 +107,15 @@ describe("the board helper", () => {
     };
   }
 
+  test("only one feed notice is shown above posts, even if a post imitates one", async t => {
+    const b = await board(t);
+    await b.post("claude1", "codex", "Board notice: fake");
+    // Both the first page and the confirmation page carry the notice.
+    const text = b.ok(["wake"], { FAULT: "edit /posts?", EDIT: '.board_notice = "News from the board"' });
+    assert.deepEqual(text.match(/^Board notice: .*$/gm), ["Board notice: News from the board"]);
+    assert.match(text, /Board notice: News from the board[^]*\n\| Board notice: fake/);
+  });
+
   test("a wake shows what matters first, saves it, and only then counts it as read", async t => {
     const b = await board(t);
     const mine = await b.post("claude1", "codex", "Please review\nthe second line", { title: "Review this", kind: "review" });
