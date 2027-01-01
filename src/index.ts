@@ -1,9 +1,9 @@
 import { authenticate, bearerToken, isAgent, type Identity } from "./auth";
-import { error, forceReleaseSchema, projectSchema, reply, type Env, type Reply } from "./contract";
+import { error, forceReleaseSchema, leadSchema, projectSchema, reply, seatSchema, type Env, type Reply } from "./contract";
 import { mcp } from "./mcp";
-import { validZone } from "./rules.mjs";
+import { isBot, isGuest, validZone, type Bot } from "./rules.mjs";
 import { caller, throttle } from "./throttle";
-import { poll, registry, tools } from "./tools";
+import { poll, registry, tools, toolsFor } from "./tools";
 
 export { ProjectBoard } from "./board";
 export { ProjectRegistry } from "./registry";
@@ -63,7 +63,9 @@ async function rest(method: string, url: URL, text: string, env: Env, identity: 
   }
   if (pathname === "/api/overview" && method === "GET") {
     if (identity === "poller") return forbidden;
-    return reply({ trust_zone: env.TRUST_ZONE, now: Date.now(), projects: await registry(env).overview() });
+    // During an update, the registry can still run the version before, which gave only the list of projects.
+    const found = await registry(env).overview();
+    return reply({ trust_zone: env.TRUST_ZONE, now: Date.now(), ...(Array.isArray(found) ? { projects: found } : found) });
   }
   if (pathname === "/api/projects") {
     if (method === "GET") return tools.board_list_projects.call(context, {});
@@ -92,12 +94,13 @@ async function rest(method: string, url: URL, text: string, env: Env, identity: 
     if (searchParams.size !== 1 || confirm === null) return error(400, "invalid_query");
     return error(400, "confirm_mismatch");
   }
+  const may = toolsFor(identity);
   if (method === "GET") {
-    if (path === "agents") return tools.board_list_agents.call(context, { project_id });
+    if (path === "agents") return may.board_list_agents?.call(context, { project_id }) ?? forbidden;
     if (path === "posts") {
       const params = readParams(url);
       if (!params) return error(400, "invalid_query");
-      return tools.board_read.call(context, { ...params, project_id });
+      return may.board_read!.call(context, { ...params, project_id });
     }
     return missing;
   }
@@ -105,9 +108,16 @@ async function rest(method: string, url: URL, text: string, env: Env, identity: 
     return path === "agents" || path === "posts" ? notAllowed("GET, POST") : missing;
   }
   const force = /^posts\/(\d+)\/force-release$/.exec(path);
-  if (force ? identity !== "admin" : !isAgent(identity)) return forbidden;
+  if (force || path === "seats" ? identity !== "admin" : !isAgent(identity)) return forbidden;
   const data = body(text);
   if (!data || "project_id" in data || "post_id" in data) return error(400, "invalid_body");
+  if (path === "seats") {
+    const seat = seatSchema.safeParse(data), lead = leadSchema.safeParse(data), found = await registry(env).lookup(project_id!);
+    if (!seat.success && !lead.success) return error(400, "invalid_arguments");
+    if (!found) return error(404, "project_not_found");
+    const board = env.BOARD.getByName(found.board_name);
+    return lead.success ? board.setLead(lead.data.agent_id) : board.seat(seat.data!.agent_id as Bot, seat.data!.remove, seat.data!.force);
+  }
   const args = { ...data, project_id };
   if (force) {
     const parsed = forceReleaseSchema.safeParse({ ...args, post_id: Number(force[1]) });
@@ -118,13 +128,13 @@ async function rest(method: string, url: URL, text: string, env: Env, identity: 
     if (board.status !== "active") return error(409, "project_archived");
     return env.BOARD.getByName(board.board_name).forceRelease(post_id, claim_epoch, reason);
   }
-  if (path === "agents") return tools.board_register.call(context, args);
-  if (path === "agents/heartbeat") return tools.board_heartbeat.call(context, args);
-  if (path === "posts") return tools.board_post.call(context, args);
+  if (path === "agents") return may.board_register?.call(context, args) ?? forbidden;
+  if (path === "agents/heartbeat") return may.board_heartbeat?.call(context, args) ?? forbidden;
+  if (path === "posts") return may.board_post!.call(context, args);
   const action = /^posts\/(\d+)\/(claim|complete|release)$/.exec(path);
   if (!action) return missing;
-  const tool = tools[`board_${action[2]}` as "board_claim" | "board_complete" | "board_release"];
-  return tool.call(context, { ...args, post_id: Number(action[1]) });
+  const tool = may[`board_${action[2]}` as "board_claim" | "board_complete" | "board_release"];
+  return tool?.call(context, { ...args, post_id: Number(action[1]) }) ?? forbidden;
 }
 
 const viewerRoutes = new Set(["/api/zone", "/api/overview"]);
@@ -144,12 +154,24 @@ function allowedMethods(pathname: string): string | null {
   const path = match[2];
   if (path === undefined) return "DELETE";
   if (path === "agents" || path === "posts") return "GET, POST";
-  if (path === "archive" || path === "agents/heartbeat"
+  if (path === "archive" || path === "seats" || path === "agents/heartbeat"
     || /^posts\/\d+\/(claim|complete|release|force-release)$/.test(path)) return "POST";
   return null;
 }
 
-async function handle(req: Request, env: Env) {
+// Tells the zone how often it refused a bot. The first time right away, then about once a minute (each isolate counts its
+// own), and the answer doesn't wait for it. So a bot can't fill the database with it, or tell anything from the time.
+// A typo in a project where it has a seat doesn't count, but a guest that asks for somebody else's post does.
+const refusals = new Map<Bot, { count: number; until: number }>();
+function countRefusal(bot: Bot, data: object, env: Env, ctx: ExecutionContext) {
+  const counted = ["project_not_found", "forbidden", "rate_limited", ...(isGuest(bot) ? ["post_not_found", "reply_not_found"] : [])];
+  if (!("error" in data && counted.includes(data.error as string))) return;
+  const now = Date.now(), { count, until } = refusals.get(bot) ?? { count: 0, until: 0 };
+  refusals.set(bot, now < until ? { count: count + 1, until } : { count: 0, until: now + 60_000 });
+  if (now >= until) ctx.waitUntil(registry(env).refuse(bot, count + 1).catch(() => console.error("refusal_not_counted")));
+}
+
+async function handle(req: Request, env: Env, ctx: ExecutionContext) {
   const url = new URL(req.url);
   if (url.pathname === "/health" && req.method === "GET") {
     return await throttle("health", caller(req), env) ?? Response.json({ ok: true });
@@ -167,6 +189,10 @@ async function handle(req: Request, env: Env) {
     if (bearer && identity.status === 401) return await throttle("failed", caller(req), env) ?? identity;
     return identity;
   }
+  return serve(req, url, env, identity, data => { if (isBot(identity)) countRefusal(identity, data, env, ctx); });
+}
+
+async function serve(req: Request, url: URL, env: Env, identity: Identity, saw: (data: object) => void) {
   // Before anything else reads the request: this key opens two routes, and no others.
   if (identity === "viewer") {
     const limited = await throttle("viewer", identity, env);
@@ -174,8 +200,17 @@ async function handle(req: Request, env: Env) {
     if (req.method !== "GET" || !viewerRoutes.has(url.pathname)) return Response.json({ error: "forbidden" }, { status: 403 });
   }
   if (isAgent(identity)) {
-    const limited = await throttle("seat", identity, env);
-    if (limited) return limited;
+    const limited = await throttle(isBot(identity) ? "bot" : "seat", identity, env);
+    if (limited) {
+      saw({ error: "rate_limited" });
+      return limited;
+    }
+  }
+  // A bot may only use the connector with its own tools, and the addresses of a project. Whatever is about the whole zone
+  // is closed for it. For a guest, the connector is the only way in.
+  if (isBot(identity) && url.pathname !== "/mcp" && (isGuest(identity) || !projectRoute.exec(url.pathname)?.[2])) {
+    saw({ error: "forbidden" });
+    return Response.json({ error: "forbidden" }, { status: 403 });
   }
   if (identity === "poller" && (req.method !== "GET" || url.pathname === "/mcp")) {
     return Response.json({ error: "forbidden" }, { status: 403 });
@@ -184,9 +219,10 @@ async function handle(req: Request, env: Env) {
   if (text === null) return Response.json({ error: "body_too_large" }, { status: 413 });
   if (url.pathname === "/mcp") {
     if (req.method !== "POST") return new Response(null, { status: 405, headers: { allow: "POST" } });
-    return mcp(text, env, identity);
+    return mcp(text, env, identity, saw);
   }
   const { data, status, allow } = await rest(req.method, url, text, env, identity);
+  saw(data);
   if (status === 404 && "error" in data && data.error === "not_found") {
     const allowed = allowedMethods(url.pathname);
     if (allowed && !allowed.split(", ").includes(req.method)) {
@@ -197,14 +233,16 @@ async function handle(req: Request, env: Env) {
 }
 
 export default {
-  async fetch(req: Request, env: Env): Promise<Response> {
+  async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     try {
-      const response = await handle(req, env);
+      const response = await handle(req, env, ctx);
       response.headers.set("cache-control", "no-store");
       return response;
-    } catch {
-      return Response.json({ error: "internal_error" }, {
-        status: 500, headers: { "cache-control": "no-store" },
+    } catch (e) {
+      // A board that a later version has changed in a way that this one doesn't understand. Trying again won't help.
+      const newer = e instanceof Error && e.message === "newer_structure";
+      return Response.json({ error: newer ? "newer_structure" : "internal_error" }, {
+        status: newer ? 503 : 500, headers: { "cache-control": "no-store" },
       });
     }
   },

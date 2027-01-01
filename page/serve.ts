@@ -1,5 +1,5 @@
 // Answers the browser. It only reads, and it holds the keys of the zones, which never leave it.
-import { view, type Zone } from "./view.ts";
+import { view, type Refused, type Zone } from "./view.ts";
 
 // ZONES is a JSON list of { id, name, owner, url }. Each zone's view-only key is a secret of its own:
 // zone-a has TOKEN_VIEWER_ZONE_A.
@@ -35,8 +35,12 @@ async function readZone({ id, name, owner, url }: Setting, env: Env, load: typeo
       await response.body?.cancel();
       return failed;
     }
-    const data = await response.json() as { trust_zone?: unknown; projects?: unknown };
-    return data.trust_zone === id && Array.isArray(data.projects) ? { ...failed, projects: data.projects } : failed;
+    const data = await response.json() as { trust_zone?: unknown; projects?: unknown; refused?: unknown };
+    if (data.trust_zone !== id || !Array.isArray(data.projects)) return failed;
+    // A zone from before 1.7.0 doesn't count that yet.
+    const refused = (Array.isArray(data.refused) ? data.refused as Refused[] : [])
+      .filter(r => typeof r?.agent_id === "string" && [r.since, r.last_at, r.count].every(Number.isSafeInteger));
+    return { ...failed, projects: data.projects, refused };
   } catch {
     return failed;
   }

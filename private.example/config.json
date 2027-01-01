@@ -18,6 +18,7 @@
     "name": "Example Default",
     "email": "default@example.com"
   },
+  "claude_auto_compact_window": 1000000,
   "seat_defaults": {
     "claude1": { "model": "example-model", "effort": "high", "permission_mode": "auto", "environment": "env_example1" },
     "claude2": { "model": "example-model", "effort": "medium", "permission_mode": "acceptEdits", "environment": "env_example2" },

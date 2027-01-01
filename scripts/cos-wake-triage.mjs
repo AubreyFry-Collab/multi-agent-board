@@ -187,6 +187,13 @@ async function readPosts(projectId, ack, env, posts, mentions, progress, result)
     }
     // Only the feed envelope carries guidance. Keep it before the summaries, even on a partial read.
     if (typeof data.board_notice === "string") result.board_notice ??= data.board_notice;
+    // The board says this once a day, and then it counts as heard.
+    if (typeof data.plan_hint === "string") result.plan_hint ??= data.plan_hint;
+    if (Array.isArray(data.given_tasks)) {
+      result.given_tasks ??= data.given_tasks.map(task => ({ id: scalar(task?.id) ?? null, to: scalar(task?.to) ?? null, title: scalar(task?.title) ?? null }));
+      result.given_tasks_total ??= scalar(data.given_tasks_total);
+      result.given_tasks_hint ??= scalar(data.given_tasks_hint);
+    }
     for (const post of data.posts) {
       if (!Number.isSafeInteger(post?.id) || post.id <= last) {
         throw Object.assign(new Error("invalid_response"), { status });
@@ -259,6 +266,10 @@ async function triage(event, env, zone) {
     if (kind === "undeliverable" && event.code === "codex_login_rejected") {
       Object.assign(result, { summary: LOGIN_REJECTED, code: event.code });
     }
+    if (kind === "undeliverable" && ["unknown_seat", "unknown_harness"].includes(event.code)) {
+      const what = event.code === "unknown_seat" ? "this seat" : "the harness for this seat";
+      Object.assign(result, { summary: `The poller doesn't recognize ${what}. It skipped this wake and continues with the others.`, code: event.code });
+    }
     if (Array.isArray(event.escalations)) {
       result.escalations = event.escalations.filter(isObject).map(({ post_id, rotation }) =>
         ({ post_id: scalar(post_id), rotation: scalar(rotation) }));
@@ -277,7 +288,8 @@ async function triage(event, env, zone) {
     if (targeted) {
       // Cos's own posts can fill every page that was read. Then the unread mail is still to come.
       if (!posts.length && !result.has_more) {
-        return { ...context, ...noop("no_unread_posts"), board_notice: result.board_notice, posts, post_count: 0 };
+        const { board_notice, plan_hint, given_tasks, given_tasks_total, given_tasks_hint } = result;
+        return { ...context, ...noop("no_unread_posts"), board_notice, plan_hint, given_tasks, given_tasks_total, given_tasks_hint, posts, post_count: 0 };
       }
       result.summary = !posts.length ? "More unread board posts remain."
         : posts.length === 1 ? "1 unread board post." : posts.length + " unread board posts.";

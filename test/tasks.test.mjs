@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { place } from "../src/tasks.ts";
+import { lastWord, place, resultIn } from "../src/tasks.ts";
 import { localWorker } from "./worker.mjs";
 
 // Replays posts by the rules alone. Each post has an ID, author, recipient, kind and reply_to, as on the
@@ -87,6 +87,30 @@ test("a verdict is never a task, whatever kind it has and whomever it's for", ()
   ]).history, { 1: ["2 done"], 3: ["4 done"] });
   // Another task can be more than the review in it.
   assert.deepEqual(replay([[1, "claude1", "codex", "task"], [2, "codex", "claude1", "review", 1, { body: "APPROVED: PR #1" }]]).history, { 1: ["2 answered"] });
+});
+
+test("a review shows what its reviewer said last, and about what", () => {
+  for (const [results, expected] of [
+    [["APPROVED: PR #7 at abc1234"], "approved PR #7"],
+    [["CHANGE FIRST: PR #7 at abc1234", "APPROVED: PR #7 at def5678"], "approved PR #7"],
+    [["APPROVED: PR #7 at abc1234", "CHANGE FIRST: PR #7 at abc1234"], "change_first PR #7"],
+    [["APPROVED: PRs #1 and #2 at abc1234"], "approved PRs #1, #2"],
+    [["APPROVED: PR #1 at abc1234", "APPROVED: PR #2 at abc1234"], "approved PR #2"],
+    [["CHANGE FIRST: the design at abc1234", "APPROVED: the design at def5678"], "approved null"],
+    // An objection to something with a name needs an approval that names it in the same way.
+    [["CHANGE FIRST: PR #1 at abc1234", "APPROVED: PR #2 at abc1234"], "change_first PR #1"],
+    [["CHANGE FIRST: PR #7 at abc1234", "APPROVED: run sheet #7 at abc1234"], "change_first PR #7"],
+    [["CHANGE FIRST: PR #7 at abc1234", "APPROVED: #7 at def5678"], "change_first PR #7"],
+    [["CHANGE FIRST: PR #1", "CHANGE FIRST: PR #2", "APPROVED: PR #2"], "change_first PR #1"],
+    [["CHANGE FIRST: PR #1", "CHANGE FIRST: PR #2", "APPROVED: PR #2", "APPROVED: PR #1"], "approved PR #1"],
+    [["CHANGE FIRST: PR #1", "APPROVED: both are fine now"], "change_first PR #1"],
+    [["CHANGE FIRST: PR #10 at abc1234", "APPROVED: design tables at def5678"], "change_first PR #10"],
+    // One that names nothing is settled by the next approval.
+    [["CHANGE FIRST: one test is missing", "APPROVED: PR #7 at abc1234"], "approved PR #7"],
+  ]) {
+    const { what, about } = lastWord(results.map(body => resultIn({ kind: "review", body })));
+    assert.equal(`${what} ${about}`, expected, results.join(" | "));
+  }
 });
 
 test("done closes and opens a task, for the giver, the holder, claude1 and cos, and for nobody else", () => {
@@ -199,7 +223,8 @@ test("the board refuses what would mislead, stores nothing then, and names the t
     ["claude1", { to: "operator", title: "Now!", wake: true }, 400, "wake_not_allowed_for_operator"],
     ["claude1", { to: "codex", kind: "plan" }, 400, "plan_is_a_quiet_post_to_all"],
     ["claude1", { to: "all", kind: "plan", wake: true }, 400, "plan_is_a_quiet_post_to_all"],
-    ["claude1", { to: "somebody" }, 400, "invalid_arguments"],
+    ["claude1", { to: "some body" }, 400, "invalid_arguments"],
+    ["claude1", { to: "somebody" }, 404, "unknown_recipient"],
   ]) assert.deepEqual(await post(from, input, status), { error: code });
   assert.equal((await request("admin", path)).posts.length, 3);
   // A question wakes nobody, and it has no recipient that could be registered.
@@ -209,7 +234,10 @@ test("the board refuses what would mislead, stores nothing then, and names the t
 
   // The three new columns aren't part of what agents see.
   const answer = await post("claude2", { to: "claude1", reply_to: task.id });
-  assert.deepEqual([answer.task, answer.status], [{ id: task.id, status: "answered" }, "open"]);
+  const { hint, ...answered } = answer.task;
+  assert.deepEqual([answered, answer.status], [{ id: task.id, status: "answered" }, "open"]);
+  // The author can still say that this finishes it, without a second wake (see the end).
+  assert.match(hint, /reply to it once more with done: true and wake: false/);
   const known = ["author", "body", "claim_epoch", "claimed_by", "completed_by", "created_at", "id", "kind", "lease_expires_at",
     "release_reason", "reply_to", "result", "rotation", "status", "title", "to", "updated_at"];
   for (const seen of (await request("admin", path)).posts) assert.deepEqual(Object.keys(seen).sort(), known);
@@ -246,7 +274,8 @@ test("posts can cross, and a reminder names first what nobody has answered", asy
     await read("codex");
     // A quiet remark by the giver asks for nothing, so it doesn't count.
     await post("claude1", { to: "codex", title: "Thanks", reply_to: id, wake: false });
-    assert.deepEqual((await post("codex", { to: "claude1", title: "second", reply_to: added.id, ...end })).task, { id, status });
+    const { hint, ...after } = (await post("codex", { to: "claude1", title: "second", reply_to: added.id, ...end })).task;
+    assert.deepEqual([after, Boolean(hint)], [{ id, status }, status === "answered"]);
   }
 
   // Two questions deep, and "finished" still reaches the work itself.
@@ -272,4 +301,176 @@ test("posts can cross, and a reminder names first what nobody has answered", asy
   const { open_tasks, open_tasks_total, open_tasks_hint } = await idle("cursor");
   assert.deepEqual([open_tasks.map(p => p.id), open_tasks_total], [[open.id, id, ...answered.slice(0, 3)], 8]);
   assert.match(open_tasks_hint, /claimed with board_complete/);
+});
+
+async function clocked(t) {
+  const request = await localWorker(fn => t.after(fn), {}, "zone-a", { entry: "test/wakes-worker.mjs" }), path = "/api/projects/demo", start = Date.now(), hour = 60 * 60_000;
+  await request("admin", "/api/projects", { project_id: "demo" }, 201);
+  const control = async input => (await fetch(new URL("/control", request.origin), { method: "POST", body: JSON.stringify(input) })).json();
+  const at = hours => control({ method: "clock", args: [start + hours * hour] });
+  await at(0);
+  for (const seat of ["claude1", "claude2"]) await request(seat, path + "/agents", { harness: "claude", session_id: "session_" + seat, status: "busy" });
+  // What a read says besides the posts.
+  const hear = async (who, query = "") => {
+    const { posts, has_more, last_read_seq, offers, offers_more, board_notice, ...more } = await request(who, path + "/posts" + query);
+    return more;
+  };
+  return { request, control, path, at, hear, post: (from, input, status = 201) => request(from, path + "/posts", { body: "text", ...input }, status) };
+}
+
+test("whoever gave a task hears once a day that it was answered and has been lying there since", async t => {
+  const { request, path, at, hear, post } = await clocked(t);
+  const give = async (title, to = "claude2") => (await post("claude1", { to, kind: "task", title })).id, answer = id => post("claude2", { to: "claude1", reply_to: id });
+  const first = await give("Write the note " + "x".repeat(200)), second = await give(undefined), open = await give("Not answered yet");
+  await answer(first);
+  await at(1);
+  await answer(second);
+  await at(23.99);
+  assert.deepEqual(await hear("claude1"), {});
+  await at(24);
+  const { given_tasks, given_tasks_total, given_tasks_hint, ...rest } = await hear("claude1");
+  assert.deepEqual([given_tasks, given_tasks_total, rest], [[{ id: first, to: "claude2", title: "Write the note " + "x".repeat(64) + "…" }], 1, {}]);
+  assert.match(given_tasks_hint, /reply to it with done: true and wake: false.*at most once a day/);
+  // Only the giver, and only once, also if there's more by now.
+  for (const who of ["claude2", "cos", "claude1"]) assert.deepEqual(await hear(who), {}, who);
+  assert.deepEqual(await request("admin", path + "/posts").then(page => page.given_tasks), undefined);
+  await at(47.99);
+  assert.deepEqual(await hear("claude1"), {});
+  await at(48);
+  assert.deepEqual((await hear("claude1", "?since_seq=0&ack=false")).given_tasks.map(p => [p.id, p.title]), [[first, given_tasks[0].title], [second, null]], "a look without a mark counts, too");
+  // Any news starts the day again, and what's finished is gone.
+  await post("claude1", { to: "claude2", reply_to: first, wake: false });
+  await post("claude1", { to: "claude2", reply_to: second, done: true, wake: false });
+  await at(71.99);
+  assert.deepEqual(await hear("claude1"), {});
+  await at(72);
+  assert.deepEqual((await hear("claude1")).given_tasks.map(p => p.id), [first]);
+  // After a week without news, it's silent. The page still shows the task.
+  await at(48 + 7 * 24 - 0.01);
+  assert.deepEqual((await hear("claude1")).given_tasks.map(p => p.id), [first]);
+  await at(48 + 8 * 24);
+  assert.deepEqual(await hear("claude1"), {});
+  assert.equal((await request("claude1", `${path}/posts?post_id=${open}`)).posts[0].status, "open");
+
+  // Not more than five, and never on a page that has no room for them. Then they come with the next one.
+  const many = [];
+  for (let i = 0; i < 7; i++) { many.push(await give(i + "é".repeat(299))); await answer(many.at(-1)); }
+  await at(48 + 9 * 24);
+  assert.deepEqual(await hear("claude1", "?max_bytes=4096"), {});
+  const full = await hear("claude1");
+  assert.deepEqual([full.given_tasks.map(p => p.id), full.given_tasks_total], [many.slice(0, 5), 7]);
+  await request("admin", path + "/archive", {});
+  await at(48 + 11 * 24);
+  assert.deepEqual(await hear("claude1"), {}, "nobody can finish anything in an archive");
+});
+
+test("a giver who sends the next task instead of closing the last one hears that right away", async t => {
+  const { request, path, post } = await clocked(t);
+  const { id } = await post("claude1", { to: "claude2", kind: "task", title: "One" });
+  const early = await post("claude1", { to: "claude2", kind: "task", title: "More of it", reply_to: id });
+  assert.deepEqual([early.task, early.added_to?.id], [{ id, status: "open" }, id], "before the answer, it's a part of the first one");
+  await request("claude2", path + "/posts");
+  const answer = await post("claude2", { to: "claude1", reply_to: id }), next = { to: "claude2", kind: "task", title: "Two", reply_to: answer.id };
+  const second = await post("claude1", next);
+  assert.deepEqual([second.task.id, second.task.status, second.task.to], [id, "answered", "claude2"]);
+  assert.match(second.task.hint, /task of its own.*still open.*done: true and wake: false/);
+  assert.deepEqual((await post("claude1", next, 200)).task, second.task, "also after a lost answer");
+  // To somebody else, it's the same. A comment, a question to the operator and a post by a third agent aren't meant.
+  assert.ok((await post("claude1", { ...next, to: "any", kind: "note" })).task.hint);
+  for (const [who, more] of [["claude1", { kind: "note", title: "Thanks" }], ["claude1", { to: "operator", title: "May we?" }], ["cos", { title: "Three" }]]) {
+    assert.equal((await post(who, { ...next, ...more })).task.hint, undefined, JSON.stringify(more));
+  }
+  const closing = await post("claude1", { ...next, title: "Four", done: true });
+  assert.deepEqual(closing.task, { id, status: "done" });
+
+  // An addition whose answer got lost is still an addition when it comes again, also if the holder has reported in between.
+  const third = await post("claude1", { to: "claude2", kind: "task", title: "Five" }), more = { to: "claude2", kind: "task", title: "One more thing", reply_to: third.id };
+  await post("claude1", more);
+  await request("claude2", path + "/posts");
+  await post("claude2", { to: "claude1", reply_to: third.id });
+  const again = await post("claude1", more, 200);
+  assert.deepEqual([again.duplicate, again.added_to.id, again.task], [true, third.id, { id: third.id, status: "answered" }]);
+});
+
+test("an answer that somebody passes on is news for the task that the question was about", async t => {
+  const { request, path, at, hear, post } = await clocked(t);
+  const { id } = await post("claude1", { to: "claude2", kind: "task", title: "Build it" });
+  await request("claude2", path + "/posts");
+  const asked = await post("claude2", { to: "claude1", title: "Which one?", reply_to: id });
+  const question = await post("claude1", { to: "operator", title: "Which one?", reply_to: asked.id });
+  await at(23);
+  const passed = await post("claude1", { to: "claude2", kind: "task", title: "The first", reply_to: question.id, done: true });
+  assert.deepEqual([passed.task, passed.added_to?.id], [{ id: question.id, status: "done" }, id]);
+  await at(25);
+  assert.deepEqual(await hear("claude1"), {});
+  await at(47);
+  assert.deepEqual((await hear("claude1")).given_tasks.map(p => p.id), [id]);
+});
+
+test("a task that both sides close stays finished, and closing it again is no news", async t => {
+  const { request, at, post } = await clocked(t);
+  const find = async id => (await request("viewer", "/api/overview")).projects[0].overview.finished.find(p => p.id === id);
+  const settled = async (id, how) => { for (let i = 0; i < 100 && (await find(id))?.how !== how; i++) await new Promise(go => setTimeout(go, 20)); const { closed_by, closed_in, closed_at, how: is, verdict } = await find(id); return { closed_by, closed_in, closed_at, how: is, verdict }; };
+  const give = async (kind = "task") => (await post("claude1", { to: "claude2", kind, title: "Build it" })).id, close = (who, id, more) => post(who, { to: who === "claude1" ? "claude2" : "claude1", reply_to: id, done: true, ...more });
+  const one = await give();
+  await close("claude2", one);
+  const was = await settled(one, "finished");
+  await at(1);
+  for (const more of [{ wake: false }, { kind: "task", title: "The next one" }]) assert.deepEqual((await close("claude1", one, more)).task, { id: one, status: "done" });
+  await close("cos", one);
+  assert.deepEqual(await settled(one, "finished"), was);
+  // The one who had it can still say that something was finished, after the giver had called it off.
+  const two = await give();
+  await close("claude1", two);
+  assert.equal((await settled(two, "ended")).closed_by, "claude1");
+  await close("claude2", two);
+  assert.equal((await settled(two, "finished")).closed_by, "claude2");
+  // CHANGE FIRST without a next version is still ended by whoever asked for the review.
+  const three = await give("review");
+  await post("claude2", { to: "claude1", kind: "review", reply_to: three, body: "CHANGE FIRST: PR #1 at abc1234" });
+  assert.equal((await settled(three, "finished")).verdict, "change_first");
+  await close("claude1", three);
+  assert.deepEqual([(await settled(three, "ended")).verdict, (await settled(three, "ended")).closed_by], [null, "claude1"]);
+});
+
+test("the one who leads hears that the plan is behind, once for each plan and then once a day", async t => {
+  const { request, path, at, hear, post } = await clocked(t);
+  const give = async () => (await post("claude1", { to: "claude2", kind: "task", title: "T" + Math.random() })).id, finished = [];
+  const finish = async count => { for (let i = 0; i < count; i++) { finished.push(await give()); await post("claude2", { to: "claude1", reply_to: finished.at(-1), done: true, wake: false }); } };
+  await finish(6);
+  assert.deepEqual(await hear("claude1"), {}, "without a plan, there's nothing to compare");
+  await at(1);
+  const plan = await post("claude1", { to: "all", kind: "plan", body: "One" });
+  await at(2);
+  await finish(4);
+  await at(4);
+  assert.deepEqual(await hear("claude1"), {});
+  // What was only called off or replaced isn't finished work, and neither is what was closed before the plan and then once more.
+  await post("claude1", { to: "claude2", reply_to: await give(), done: true, wake: false });
+  await post("claude1", { to: "claude2", kind: "task", title: "Instead", reply_to: await give(), done: true });
+  for (const id of finished.slice(0, 6)) await post("claude1", { to: "claude2", reply_to: id, done: true, wake: false });
+  assert.deepEqual(await hear("claude1"), {});
+  await finish(1);
+  assert.deepEqual(await hear("claude2"), {}, "only the one who leads");
+  assert.deepEqual(await hear("claude1"), { plan_hint: `The plan (#${plan.id}) is about 3 hours old, and 5 tasks have been finished since. Is it still right? If not, post a new one to all, of the kind plan.` });
+  await finish(3);
+  await at(27.99);
+  assert.deepEqual(await hear("claude1"), {});
+  await at(28);
+  assert.match((await hear("claude1")).plan_hint, /about 27 hours old, and 8 tasks have/);
+  // A new plan starts from the beginning. After a day, one finished task is enough, but not none.
+  await post("claude1", { to: "all", kind: "plan", body: "Two" });
+  await at(80);
+  assert.deepEqual(await hear("claude1"), {});
+  await finish(1);
+  assert.match((await hear("claude1")).plan_hint, /about 2 days old, and 1 task has been/);
+  // Somebody else leads now. A question that's closed isn't work.
+  await post("claude1", { to: "all", kind: "plan", body: "Three" });
+  await at(80.5);
+  await request("admin", path + "/seats", { agent_id: "claude2", lead: true });
+  for (let i = 0; i < 6; i++) { const { id } = await post("claude1", { to: "operator", title: "Q" + i }); await post("claude1", { to: "all", reply_to: id, done: true }); }
+  assert.deepEqual(await hear("claude2"), {});
+  await finish(100);
+  assert.deepEqual(await hear("claude1"), {});
+  assert.match((await hear("claude2")).plan_hint, /about 1 hour old, and 100 or more tasks have/);
 });

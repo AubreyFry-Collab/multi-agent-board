@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 800" width="1200" height="800" font-family="Inter, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif"><title>What gets overwritten? Only our own files</title><desc>An update replaces only our own files: everything in the folder .board, and two small files that lead to it. Your code, your scripts and your CLAUDE.md are never touched. BRAIN.md and README.md are yours. If one is missing, you may get a first draft. agent-board.json has your values and is written once. AGENTS.md is yours and gets one line that leads all other agents to .board. .claude/settings.json and .gitignore are yours and get a few lines. .claude/rules/board.md and .cursor/rules/board.mdc are ours, in every project. Each has one line that leads its agent to .board.</desc><defs><marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#5a6576"/></marker></defs><rect width="1200" height="800" fill="#fff"/>
+<text x="56" y="66" font-size="36" font-weight="700" fill="#1d2430" text-anchor="start">What gets overwritten? Only our own files</text>
+<text x="56" y="101" font-size="20" font-weight="400" fill="#5a6576" text-anchor="start">What the command does to a repository at the start, and at every update after that</text>
+<rect x="56" y="308" width="190" height="232" rx="16" fill="#22304a" stroke="none" stroke-width="0"/>
+<text x="151" y="402" font-size="21" font-weight="700" fill="#fff" text-anchor="middle">One command</text>
+<text x="151" y="432" font-size="16" font-weight="400" fill="#d6deea" text-anchor="middle">for the start</text>
+<text x="151" y="455" font-size="16" font-weight="400" fill="#d6deea" text-anchor="middle">and for updates</text>
+<path d="M246 424L288 424" stroke="#5a6576" stroke-width="2.5" fill="none" marker-end="url(#a)"/>
+<text x="318" y="146" font-size="16.5" font-weight="600" fill="#8a96a8" text-anchor="start">Where</text>
+<text x="590" y="146" font-size="16.5" font-weight="600" fill="#8a96a8" text-anchor="start">What happens to it</text>
+<rect x="296" y="162" width="848" height="64" rx="12" fill="#fff" stroke="#d3dbe7" stroke-width="1.5"/>
+<text x="318" y="190" font-size="18" font-weight="700" fill="#1d2430" text-anchor="start">Your code, your scripts,</text>
+<text x="318" y="212" font-size="18" font-weight="700" fill="#1d2430" text-anchor="start">CLAUDE.md</text>
+<rect x="576" y="174" width="550" height="40" rx="9" fill="#ffefd9" stroke="none" stroke-width="0"/>
+<text x="592" y="200" font-size="17" font-weight="600" fill="#7a4d0b" text-anchor="start">yours. Never touched</text>
+<rect x="296" y="238" width="848" height="64" rx="12" fill="#fff" stroke="#d3dbe7" stroke-width="1.5"/>
+<text x="318" y="277" font-size="19" font-weight="700" fill="#1d2430" text-anchor="start">BRAIN.md, README.md</text>
+<rect x="576" y="250" width="550" height="40" rx="9" fill="#ffefd9" stroke="none" stroke-width="0"/>
+<text x="592" y="276" font-size="17" font-weight="600" fill="#7a4d0b" text-anchor="start">yours. If one is missing, you may get a first draft</text>
+<rect x="296" y="314" width="848" height="64" rx="12" fill="#fff" stroke="#d3dbe7" stroke-width="1.5"/>
+<text x="318" y="353" font-size="19" font-weight="700" fill="#1d2430" text-anchor="start">agent-board.json</text>
+<rect x="576" y="326" width="550" height="40" rx="9" fill="#efe9fb" stroke="none" stroke-width="0"/>
+<text x="592" y="352" font-size="17" font-weight="600" fill="#4a3486" text-anchor="start">your values. Written once, then never again</text>
+<rect x="296" y="390" width="848" height="64" rx="12" fill="#fff" stroke="#d3dbe7" stroke-width="1.5"/>
+<text x="318" y="429" font-size="19" font-weight="700" fill="#1d2430" text-anchor="start">AGENTS.md</text>
+<rect x="576" y="402" width="200" height="40" rx="9" fill="#ffefd9" stroke="none" stroke-width="0"/>
+<text x="592" y="428" font-size="17" font-weight="600" fill="#7a4d0b" text-anchor="start">your rules stay</text>
+<rect x="788" y="402" width="338" height="40" rx="9" fill="#dbe8fb" stroke="none" stroke-width="0"/>
+<text x="804" y="428" font-size="17" font-weight="600" fill="#1f4276" text-anchor="start">+ one line that leads to .board/</text>
+<rect x="296" y="466" width="848" height="64" rx="12" fill="#fff" stroke="#d3dbe7" stroke-width="1.5"/>
+<text x="318" y="494" font-size="18" font-weight="700" fill="#1d2430" text-anchor="start">.claude/settings.json,</text>
+<text x="318" y="516" font-size="18" font-weight="700" fill="#1d2430" text-anchor="start">.gitignore</text>
+<rect x="576" y="478" width="200" height="40" rx="9" fill="#ffefd9" stroke="none" stroke-width="0"/>
+<text x="592" y="504" font-size="17" font-weight="600" fill="#7a4d0b" text-anchor="start">yours stay</text>
+<rect x="788" y="478" width="338" height="40" rx="9" fill="#dbe8fb" stroke="none" stroke-width="0"/>
+<text x="804" y="504" font-size="17" font-weight="600" fill="#1f4276" text-anchor="start">+ a few lines of ours</text>
+<rect x="296" y="542" width="848" height="64" rx="12" fill="#fff" stroke="#d3dbe7" stroke-width="1.5"/>
+<text x="318" y="570" font-size="18" font-weight="700" fill="#1d2430" text-anchor="start">.claude/rules/board.md,</text>
+<text x="318" y="592" font-size="18" font-weight="700" fill="#1d2430" text-anchor="start">.cursor/rules/board.mdc</text>
+<rect x="576" y="554" width="550" height="40" rx="9" fill="#dbe8fb" stroke="none" stroke-width="0"/>
+<text x="592" y="580" font-size="17" font-weight="600" fill="#1f4276" text-anchor="start">ours, in every project. Each one only leads to .board/</text>
+<rect x="296" y="618" width="848" height="64" rx="12" fill="#fff" stroke="#1f4276" stroke-width="3"/>
+<text x="318" y="657" font-size="19" font-weight="700" fill="#1d2430" text-anchor="start">.board/</text>
+<rect x="576" y="630" width="550" height="40" rx="9" fill="#dbe8fb" stroke="none" stroke-width="0"/>
+<text x="592" y="656" font-size="17" font-weight="700" fill="#1f4276" text-anchor="start">ours. Replaced at every update</text>
+<rect x="56" y="716" width="1088" height="58" rx="14" fill="#22304a" stroke="none" stroke-width="0"/>
+<text x="600" y="753" font-size="20" font-weight="600" fill="#fff" text-anchor="middle">Nothing of yours belongs in .board/. Delete it, run the command again, and it's back.</text>
+</svg>

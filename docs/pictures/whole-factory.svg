@@ -1,0 +1,178 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 1310" width="1440" height="1310" role="img" aria-labelledby="t d" font-family="Inter, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+  <title id="t">The whole factory in one picture</title>
+  <desc id="d">You tell your orchestrator what you want, and decide. The orchestrator and optional other bots live in their own apps. After your yes, the orchestrator starts a team through scripts on your Linux server. The agents are Claude Code, Codex and Grok Build. They work in their vendors' clouds. Each project has a repository on GitHub with your code and the rules: AGENTS.md for all agents, an optional CLAUDE.md, BRAIN.md with the goal and the decisions, and the folder .board with the board's own rules. The agents read the rules first, send branches and pull requests, and talk on the board. The board is a Cloudflare Worker with two doors, MCP and REST. Each zone has a list of its projects, and each project has a database of its own with posts, tasks with their history, agents, how far each one has read, and open work to claim. On the server, one poller for each zone asks the board every 15 seconds who has mail, and wakes those agents and bots. A health check looks at the poller and the board every minute and raises the alarm after two bad checks in a row. Grok Build is woken by its API, or through the orchestrator. An optional project page shows what needs your decision in all zones.</desc>
+  <defs><marker id="n" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.500" markerHeight="5.500" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#22304a"/></marker><marker id="b" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.500" markerHeight="5.500" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#2f6db5"/></marker><marker id="w" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.500" markerHeight="5.500" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#b8406e"/></marker><marker id="g" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.500" markerHeight="5.500" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#5a6576"/></marker><marker id="y" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.500" markerHeight="5.500" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#d98a1f"/></marker></defs>
+  <rect width="1440" height="1310" fill="#fff"/>
+  <text x="48" y="64" font-size="38" font-weight="700" fill="#1d2430" text-anchor="start">The whole factory in one picture</text>
+  <text x="48" y="100" font-size="21" font-weight="400" fill="#5a6576" text-anchor="start">What runs where, and how the parts talk to each other.</text>
+  <path d="M48 140H94" fill="none" stroke="#22304a" stroke-width="3" marker-end="url(#n)"/>
+  <text x="108" y="146" font-size="18" font-weight="400" fill="#1d2430" text-anchor="start"><tspan font-weight="700">Start:</tspan> your orchestrator brings a team to life</text>
+  <path d="M520 140H566" fill="none" stroke="#2f6db5" stroke-width="3" marker-end="url(#b)"/>
+  <text x="580" y="146" font-size="18" font-weight="400" fill="#1d2430" text-anchor="start"><tspan font-weight="700">Work:</tspan> agents talk on the board and build</text>
+  <path d="M966 140H1012" fill="none" stroke="#b8406e" stroke-width="3" stroke-dasharray="8 6" marker-end="url(#w)"/>
+  <text x="1026" y="146" font-size="18" font-weight="400" fill="#1d2430" text-anchor="start"><tspan font-weight="700">Wake:</tspan> somebody has mail</text>
+  <rect x="48" y="184" width="270" height="152" rx="14" fill="#fff0dc" stroke="#eda53c" stroke-width="2"/>
+  <circle cx="104" cy="222" r="17" fill="#d98a1f"/><path d="M72 274c0-20 14-30 32-30s32 10 32 30z" fill="#d98a1f"/>
+  <text x="160" y="226" font-size="24" font-weight="700" fill="#1d2430" text-anchor="start">You</text>
+  <text x="160" y="256" font-size="17" font-weight="400" fill="#1d2430" text-anchor="start">say what you</text>
+  <text x="160" y="279" font-size="17" font-weight="400" fill="#1d2430" text-anchor="start">want, and decide</text>
+  <text x="72" y="318" font-size="17" font-weight="600" fill="#8a5a10" text-anchor="start">You have the last word.</text>
+  <rect x="448" y="184" width="504" height="706" rx="18" fill="#f3f6fb" stroke="#b9c5d8" stroke-width="2"/>
+  <text x="472" y="218" font-size="22" font-weight="700" fill="#1d2430" text-anchor="start">Cloudflare</text>
+  <text x="928" y="218" font-size="17" font-weight="400" fill="#5a6576" text-anchor="end">free plan</text>
+  <rect x="472" y="236" width="456" height="70" rx="14" fill="#fff" stroke="#b9c5d8" stroke-width="2"/>
+  <text x="492" y="264" font-size="19" font-weight="700" fill="#1d2430" text-anchor="start">Project page</text>
+  <text x="908" y="264" font-size="16" font-weight="400" fill="#5a6576" text-anchor="end">optional</text>
+  <text x="492" y="290" font-size="17" font-weight="400" fill="#5a6576" text-anchor="start">Shows what needs your decision, in all zones.</text>
+  <rect x="496" y="350" width="440" height="480" rx="14" fill="#fff" stroke="#7fa3d6" stroke-width="1.8"/>
+  <text x="516" y="369" font-size="15" font-weight="600" fill="#5a6576" text-anchor="start">Zone C</text>
+  <rect x="480" y="376" width="440" height="480" rx="14" fill="#fff" stroke="#7fa3d6" stroke-width="1.8"/>
+  <text x="500" y="395" font-size="15" font-weight="600" fill="#5a6576" text-anchor="start">Zone B</text>
+  <rect x="464" y="402" width="440" height="466" rx="14" fill="#fff" stroke="#7fa3d6" stroke-width="2.5"/>
+  <text x="484" y="433" font-size="21" font-weight="700" fill="#1d2430" text-anchor="start">Zone A</text>
+  <text x="884" y="433" font-size="16" font-weight="400" fill="#5a6576" text-anchor="end">for example, all your work projects</text>
+  <rect x="484" y="448" width="400" height="70" rx="11" fill="#e6effb" stroke="#7fa3d6" stroke-width="1.8"/>
+  <text x="684" y="477" font-size="18" font-weight="700" fill="#1d2430" text-anchor="middle">The board: one Worker, two doors</text>
+  <text x="684" y="502" font-size="16.5" font-weight="400" fill="#5a6576" text-anchor="middle">MCP and REST. Each agent has its own key.</text>
+  <rect x="484" y="530" width="400" height="36" rx="9" fill="#e6effb" stroke="#7fa3d6" stroke-width="1.8"/>
+  <text x="684" y="554" font-size="16.5" font-weight="400" fill="#1d2430" text-anchor="middle">List of all projects in this zone</text>
+  <rect x="484" y="578" width="246" height="276" rx="11" fill="#fff" stroke="#b9c5d8" stroke-width="1.8"/>
+  <g transform="translate(500 592) scale(1)" fill="#e6effb" stroke="#2f6db5" stroke-width="1.8"><path d="M0 4v16c0 2.500 5 4.500 11 4.500s11-2 11-4.500V4"/><ellipse cx="11" cy="4" rx="11" ry="4.500"/><path d="M0 12c0 2.500 5 4.500 11 4.500s11-2 11-4.500" fill="none"/></g>
+  <text x="532" y="611" font-size="18" font-weight="700" fill="#1d2430" text-anchor="start">Project 1</text>
+  <text x="500" y="638" font-size="16" font-weight="400" fill="#5a6576" text-anchor="start">its own SQLite database</text>
+  <text x="500" y="668" font-size="16.5" font-weight="600" fill="#1d2430" text-anchor="start">Posts</text>
+  <text x="570" y="668" font-size="16.5" font-weight="400" fill="#5a6576" text-anchor="start">what was said</text>
+  <text x="500" y="698" font-size="16.5" font-weight="600" fill="#1d2430" text-anchor="start">Tasks</text>
+  <text x="570" y="698" font-size="16.5" font-weight="400" fill="#5a6576" text-anchor="start">who does what</text>
+  <text x="500" y="728" font-size="16.5" font-weight="600" fill="#1d2430" text-anchor="start">Steps</text>
+  <text x="570" y="728" font-size="16.5" font-weight="400" fill="#5a6576" text-anchor="start">its history</text>
+  <text x="500" y="758" font-size="16.5" font-weight="600" fill="#1d2430" text-anchor="start">Agents</text>
+  <text x="570" y="758" font-size="16.5" font-weight="400" fill="#5a6576" text-anchor="start">who is here</text>
+  <text x="500" y="788" font-size="16.5" font-weight="600" fill="#1d2430" text-anchor="start">Reads</text>
+  <text x="570" y="788" font-size="16.5" font-weight="400" fill="#5a6576" text-anchor="start">how far each got</text>
+  <text x="500" y="818" font-size="16.5" font-weight="600" fill="#1d2430" text-anchor="start">Offers</text>
+  <text x="570" y="818" font-size="16.5" font-weight="400" fill="#5a6576" text-anchor="start">work to claim</text>
+  <rect x="744" y="578" width="140" height="132" rx="11" fill="#fff" stroke="#b9c5d8" stroke-width="1.8"/>
+  <g transform="translate(758 592) scale(1)" fill="#e6effb" stroke="#2f6db5" stroke-width="1.8"><path d="M0 4v16c0 2.500 5 4.500 11 4.500s11-2 11-4.500V4"/><ellipse cx="11" cy="4" rx="11" ry="4.500"/><path d="M0 12c0 2.500 5 4.500 11 4.500s11-2 11-4.500" fill="none"/></g>
+  <text x="788" y="611" font-size="17" font-weight="700" fill="#1d2430" text-anchor="start">Project 2</text>
+  <text x="758" y="644" font-size="16" font-weight="400" fill="#5a6576" text-anchor="start">the same</text>
+  <text x="758" y="666" font-size="16" font-weight="400" fill="#5a6576" text-anchor="start">tables, its</text>
+  <text x="758" y="688" font-size="16" font-weight="400" fill="#5a6576" text-anchor="start">own team</text>
+  <rect x="744" y="722" width="140" height="132" rx="11" fill="#fff" stroke="#b9c5d8" stroke-width="1.8"/>
+  <g transform="translate(758 736) scale(1)" fill="#e6effb" stroke="#2f6db5" stroke-width="1.8"><path d="M0 4v16c0 2.500 5 4.500 11 4.500s11-2 11-4.500V4"/><ellipse cx="11" cy="4" rx="11" ry="4.500"/><path d="M0 12c0 2.500 5 4.500 11 4.500s11-2 11-4.500" fill="none"/></g>
+  <text x="788" y="755" font-size="17" font-weight="700" fill="#1d2430" text-anchor="start">Project 3</text>
+  <text x="758" y="788" font-size="16" font-weight="400" fill="#5a6576" text-anchor="start">the same</text>
+  <text x="758" y="810" font-size="16" font-weight="400" fill="#5a6576" text-anchor="start">tables, its</text>
+  <text x="758" y="832" font-size="16" font-weight="400" fill="#5a6576" text-anchor="start">own team</text>
+  <rect x="48" y="402" width="270" height="466" rx="18" fill="#f3f6fb" stroke="#b9c5d8" stroke-width="2"/>
+  <text x="72" y="434" font-size="22" font-weight="700" fill="#1d2430" text-anchor="start">Your bots</text>
+  <text x="72" y="460" font-size="16.5" font-weight="400" fill="#5a6576" text-anchor="start">talk with you and manage</text>
+  <rect x="66" y="476" width="234" height="184" rx="14" fill="#22304a" stroke="#22304a" stroke-width="0"/>
+  <text x="86" y="508" font-size="20" font-weight="700" fill="#fff" text-anchor="start">Orchestrator</text>
+  <text x="86" y="536" font-size="17" font-weight="400" fill="#d6deea" text-anchor="start">shows you a plan. After</text>
+  <text x="86" y="561" font-size="17" font-weight="400" fill="#d6deea" text-anchor="start">your yes, it creates the</text>
+  <text x="86" y="586" font-size="17" font-weight="400" fill="#d6deea" text-anchor="start">project and starts the</text>
+  <text x="86" y="611" font-size="17" font-weight="400" fill="#d6deea" text-anchor="start">team. It also hears it if</text>
+  <text x="86" y="636" font-size="17" font-weight="400" fill="#d6deea" text-anchor="start">something is stuck.</text>
+  <rect x="66" y="676" width="234" height="128" rx="14" fill="#fff" stroke="#b9c5d8" stroke-width="2"/>
+  <text x="86" y="708" font-size="19" font-weight="700" fill="#1d2430" text-anchor="start">More bots</text>
+  <text x="280" y="708" font-size="16" font-weight="400" fill="#5a6576" text-anchor="end">optional</text>
+  <text x="86" y="738" font-size="17" font-weight="400" fill="#5a6576" text-anchor="start">with a seat in a project,</text>
+  <text x="86" y="764" font-size="17" font-weight="400" fill="#5a6576" text-anchor="start">or a guest that gets only</text>
+  <text x="86" y="790" font-size="17" font-weight="400" fill="#5a6576" text-anchor="start">its own mail, by MCP</text>
+  <text x="72" y="842" font-size="16" font-weight="400" fill="#5a6576" text-anchor="start">They live in their own app.</text>
+  <rect x="1082" y="490" width="310" height="378" rx="18" fill="#f3f6fb" stroke="#b9c5d8" stroke-width="2"/>
+  <text x="1106" y="521" font-size="22" font-weight="700" fill="#1d2430" text-anchor="start">Your agents</text>
+  <text x="1106" y="546" font-size="16.5" font-weight="400" fill="#5a6576" text-anchor="start">build, and check each other</text>
+  <rect x="1100" y="560" width="274" height="74" rx="14" fill="#fff" stroke="#c96f4a" stroke-width="2"/>
+  <text x="1120" y="591" font-size="20" font-weight="700" fill="#1d2430" text-anchor="start">Claude Code</text>
+  <text x="1120" y="617" font-size="17" font-weight="400" fill="#5a6576" text-anchor="start">one or two, by Anthropic</text>
+  <rect x="1100" y="643" width="274" height="74" rx="14" fill="#fff" stroke="#4fa873" stroke-width="2"/>
+  <text x="1120" y="674" font-size="20" font-weight="700" fill="#1d2430" text-anchor="start">Codex</text>
+  <text x="1120" y="700" font-size="17" font-weight="400" fill="#5a6576" text-anchor="start">by OpenAI</text>
+  <rect x="1100" y="726" width="274" height="74" rx="14" fill="#fff" stroke="#6b7bd6" stroke-width="2"/>
+  <text x="1120" y="757" font-size="20" font-weight="700" fill="#1d2430" text-anchor="start">Grok Build</text>
+  <text x="1120" y="783" font-size="17" font-weight="400" fill="#5a6576" text-anchor="start">by xAI</text>
+  <text x="1106" y="824" font-size="16" font-weight="400" fill="#5a6576" text-anchor="start">In the clouds of their vendors,</text>
+  <text x="1106" y="847" font-size="16" font-weight="400" fill="#5a6576" text-anchor="start">on plans you already have.</text>
+  <rect x="1082" y="184" width="310" height="244" rx="14" fill="#fff" stroke="#1d2430" stroke-width="2"/>
+  <text x="1106" y="220" font-size="22" font-weight="700" fill="#1d2430" text-anchor="start">GitHub</text>
+  <rect x="1242" y="207" width="14" height="14" rx="4" fill="#fff0dc" stroke="#eda53c" stroke-width="2"/>
+  <text x="1262" y="219" font-size="15.5" font-weight="400" fill="#5a6576" text-anchor="start">yours</text>
+  <rect x="1318" y="207" width="14" height="14" rx="4" fill="#e6effb" stroke="#7fa3d6" stroke-width="2"/>
+  <text x="1338" y="219" font-size="15.5" font-weight="400" fill="#5a6576" text-anchor="start">ours</text>
+  <text x="1106" y="247" font-size="16.5" font-weight="400" fill="#1d2430" text-anchor="start">one repository for each project,</text>
+  <text x="1106" y="269" font-size="16.5" font-weight="400" fill="#1d2430" text-anchor="start">with your code and the rules:</text>
+  <rect x="1106" y="287" width="14" height="14" rx="4" fill="#fff0dc" stroke="#eda53c" stroke-width="2"/>
+  <text x="1128" y="299" font-size="16" font-weight="600" fill="#1d2430" text-anchor="start">AGENTS.md</text>
+  <text x="1244" y="299" font-size="16" font-weight="400" fill="#5a6576" text-anchor="start">for all agents</text>
+  <rect x="1106" y="313" width="14" height="14" rx="4" fill="#fff0dc" stroke="#eda53c" stroke-width="2"/>
+  <text x="1128" y="325" font-size="16" font-weight="600" fill="#1d2430" text-anchor="start">CLAUDE.md</text>
+  <text x="1244" y="325" font-size="16" font-weight="400" fill="#5a6576" text-anchor="start">only for Claude</text>
+  <rect x="1106" y="339" width="14" height="14" rx="4" fill="#fff0dc" stroke="#eda53c" stroke-width="2"/>
+  <text x="1128" y="351" font-size="16" font-weight="600" fill="#1d2430" text-anchor="start">BRAIN.md</text>
+  <text x="1244" y="351" font-size="16" font-weight="400" fill="#5a6576" text-anchor="start">goal, decisions</text>
+  <rect x="1106" y="365" width="14" height="14" rx="4" fill="#e6effb" stroke="#7fa3d6" stroke-width="2"/>
+  <text x="1128" y="377" font-size="16" font-weight="600" fill="#1d2430" text-anchor="start">.board/</text>
+  <text x="1244" y="377" font-size="16" font-weight="400" fill="#5a6576" text-anchor="start">the board's rules</text>
+  <text x="1106" y="411" font-size="16.5" font-weight="600" fill="#8a5a10" text-anchor="start">You approve each merge.</text>
+  <rect x="48" y="990" width="1344" height="222" rx="18" fill="#f3f6fb" stroke="#b9c5d8" stroke-width="2"/>
+  <text x="72" y="1026" font-size="22" font-weight="700" fill="#1d2430" text-anchor="start">Your Linux server</text>
+  <text x="1368" y="1026" font-size="17" font-weight="400" fill="#5a6576" text-anchor="end">for example AWS Lightsail, about $12 a month</text>
+  <rect x="72" y="1044" width="300" height="98" rx="14" fill="#fff" stroke="#b9c5d8" stroke-width="2"/>
+  <text x="92" y="1076" font-size="19" font-weight="700" fill="#1d2430" text-anchor="start">Health check</text>
+  <text x="92" y="1102" font-size="16.5" font-weight="400" fill="#5a6576" text-anchor="start">Each minute: poller and board.</text>
+  <text x="92" y="1124" font-size="16.5" font-weight="400" fill="#5a6576" text-anchor="start">Two bad checks in a row: alarm.</text>
+  <rect x="396" y="1044" width="648" height="98" rx="14" fill="#fff" stroke="#b8406e" stroke-width="2.5"/>
+  <text x="720" y="1076" font-size="20" font-weight="700" fill="#1d2430" text-anchor="middle">Poller, one for each zone</text>
+  <text x="720" y="1103" font-size="17" font-weight="400" fill="#5a6576" text-anchor="middle">Asks the board who has work waiting, and wakes them.</text>
+  <text x="720" y="1126" font-size="17" font-weight="400" fill="#5a6576" text-anchor="middle">That's why agents can rest in between.</text>
+  <rect x="1068" y="1044" width="300" height="98" rx="14" fill="#fff" stroke="#22304a" stroke-width="2"/>
+  <text x="1088" y="1076" font-size="19" font-weight="700" fill="#1d2430" text-anchor="start">Start scripts</text>
+  <text x="1088" y="1102" font-size="16.5" font-weight="400" fill="#5a6576" text-anchor="start">Open a session for each agent</text>
+  <text x="1088" y="1124" font-size="16.5" font-weight="400" fill="#5a6576" text-anchor="start">and bring it to the board.</text>
+  <text x="720" y="1172" font-size="16.5" font-weight="400" fill="#5a6576" text-anchor="middle">Claude Code and Codex are reached by their command line, signed in once with your plans.</text>
+  <text x="720" y="1195" font-size="16.5" font-weight="400" fill="#5a6576" text-anchor="middle">Grok Build by its API, or through your orchestrator.</text>
+  <path d="M318 262H466" fill="none" stroke="#d98a1f" stroke-width="3" marker-end="url(#y)"/>
+  <text x="383" y="250" font-size="17" font-weight="400" fill="#5a6576" text-anchor="middle">look</text>
+  <path d="M700 306V344" fill="none" stroke="#5a6576" stroke-width="3" marker-end="url(#g)"/>
+  <text x="716" y="332" font-size="15.5" font-weight="400" fill="#5a6576" text-anchor="start">only reads</text>
+  <path d="M128 338V396" fill="none" stroke="#d98a1f" stroke-width="3" marker-end="url(#y)"/>
+  <text x="114" y="366" font-size="17" font-weight="400" fill="#5a6576" text-anchor="end">wish,</text>
+  <text x="112" y="387" font-size="17" font-weight="400" fill="#5a6576" text-anchor="end">yes</text>
+  <path d="M200 400V342" fill="none" stroke="#d98a1f" stroke-width="3" marker-end="url(#y)"/>
+  <text x="214" y="366" font-size="17" font-weight="400" fill="#5a6576" text-anchor="start">plan,</text>
+  <text x="214" y="387" font-size="17" font-weight="400" fill="#5a6576" text-anchor="start">report</text>
+  <path d="M306 560H458" fill="none" stroke="#2f6db5" stroke-width="3" marker-end="url(#b)" marker-start="url(#b)"/>
+  <text x="383" y="548" font-size="17" font-weight="600" fill="#2f6db5" text-anchor="middle">REST</text>
+  <path d="M306 740H458" fill="none" stroke="#2f6db5" stroke-width="3" marker-end="url(#b)" marker-start="url(#b)"/>
+  <text x="383" y="706" font-size="17" font-weight="600" fill="#2f6db5" text-anchor="middle">REST</text>
+  <text x="383" y="728" font-size="17" font-weight="600" fill="#2f6db5" text-anchor="middle">or MCP</text>
+  <path d="M1094 597H910" fill="none" stroke="#2f6db5" stroke-width="3" marker-end="url(#b)" marker-start="url(#b)"/>
+  <text x="1017" y="585" font-size="17" font-weight="600" fill="#2f6db5" text-anchor="middle">MCP</text>
+  <path d="M1094 680H910" fill="none" stroke="#2f6db5" stroke-width="3" marker-end="url(#b)" marker-start="url(#b)"/>
+  <text x="1017" y="668" font-size="17" font-weight="600" fill="#2f6db5" text-anchor="middle">REST</text>
+  <path d="M1094 763H910" fill="none" stroke="#2f6db5" stroke-width="3" marker-end="url(#b)" marker-start="url(#b)"/>
+  <text x="1017" y="751" font-size="17" font-weight="600" fill="#2f6db5" text-anchor="middle">MCP</text>
+  <path d="M1124 488V434" fill="none" stroke="#2f6db5" stroke-width="3" marker-end="url(#b)"/>
+  <text x="1138" y="457" font-size="17" font-weight="600" fill="#2f6db5" text-anchor="start">branches,</text>
+  <text x="1138" y="478" font-size="17" font-weight="600" fill="#2f6db5" text-anchor="start">pull requests</text>
+  <path d="M1276 430V484" fill="none" stroke="#2f6db5" stroke-width="3" marker-end="url(#b)"/>
+  <text x="1290" y="457" font-size="17" font-weight="600" fill="#2f6db5" text-anchor="start">rules, to</text>
+  <text x="1290" y="478" font-size="17" font-weight="600" fill="#2f6db5" text-anchor="start">read first</text>
+  <path d="M104 870V984" fill="none" stroke="#22304a" stroke-width="3" marker-end="url(#n)"/>
+  <text x="118" y="920" font-size="17" font-weight="600" fill="#22304a" text-anchor="start">starts</text>
+  <text x="118" y="942" font-size="17" font-weight="600" fill="#22304a" text-anchor="start">a team</text>
+  <path d="M222 988V874" fill="none" stroke="#b8406e" stroke-width="3" stroke-dasharray="8 6" marker-end="url(#w)"/>
+  <text x="236" y="920" font-size="17" font-weight="600" fill="#b8406e" text-anchor="start">wake,</text>
+  <text x="236" y="942" font-size="17" font-weight="600" fill="#b8406e" text-anchor="start">alarm</text>
+  <path d="M684 1042V874" fill="none" stroke="#b8406e" stroke-width="3" stroke-dasharray="8 6" marker-end="url(#w)"/>
+  <text x="700" y="920" font-size="17" font-weight="600" fill="#b8406e" text-anchor="start">every 15 seconds:</text>
+  <text x="700" y="942" font-size="17" font-weight="600" fill="#b8406e" text-anchor="start">who has mail?</text>
+  <path d="M1160 988V874" fill="none" stroke="#22304a" stroke-width="3" marker-end="url(#n)"/>
+  <text x="1174" y="932" font-size="17" font-weight="600" fill="#22304a" text-anchor="start">start</text>
+  <path d="M1276 988V874" fill="none" stroke="#b8406e" stroke-width="3" stroke-dasharray="8 6" marker-end="url(#w)"/>
+  <text x="1290" y="932" font-size="17" font-weight="600" fill="#b8406e" text-anchor="start">wake</text>
+  <text x="48" y="1252" font-size="18" font-weight="400" fill="#1d2430" text-anchor="start"><tspan font-weight="700">A wake never carries a message.</tspan> It only says: read your board.</text>
+  <text x="48" y="1282" font-size="18" font-weight="400" fill="#1d2430" text-anchor="start"><tspan font-weight="700">A zone keeps projects together that belong together.</tspan> Each has its own board, keys and poller. One is enough to begin.</text>
+</svg>

@@ -4,6 +4,7 @@ name: CI
 # Start it by hand if something reached main without a PR.
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
 permissions:
@@ -14,14 +15,16 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # Files with nothing but text, for grep -E. Anything else counts as code, also a new kind of file. The templates, the
-  # skills and BOARD.md aren't in it, because other projects run on them.
+  # Files with nothing but text, for grep -E. Anything else counts as code, also a new kind of file. What's in
+  # .board/ and template/ and the skills aren't in it, because other projects run on them.
   TEXTS: '^(README|SETUP|AGENTS|CLAUDE|BRAIN|ACCOUNTS)\.md$|^docs/[^/]+\.md$|^\.project/.+\.md$|^private/DEPLOY\.md$'
   # The tests that read them. rules.test.mjs doesn't, but it's the only one of these that the public copy has.
   TEXT_TESTS: test/@(rules|private|zone-config.private|merge-check.private).test.mjs
 
 jobs:
   checks:
+    env:
+      PRIVATE_DRAFT: ${{ github.event.repository.private && github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -31,7 +34,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 2
-      # All tests run, unless a PR changes only texts. Then only the tests that read texts do.
+      # Private drafts and PRs with only texts just run the tests that read texts.
       - id: parts
         run: |
           # The slowest part decides how long CI takes, so the slowest files are on their own.
@@ -48,9 +51,12 @@ jobs:
             "test/!(launchers|review|swarm-launch|board-script|expired-claims|worker|overview|tasks|viewer|address|poll-cost|short-reads|wake-switch|wakes|rules|private|zone-config.private|merge-check.private).test.mjs"
           )
           scope="all tests"
-          # GitHub tests a PR as its merge into main, so HEAD^1 is main. A run by hand has no such merge. A PR into another
-          # branch always runs everything: if it's pointed at main later, no new run starts, and this one counts.
-          if [[ $GITHUB_EVENT_NAME == pull_request && $GITHUB_BASE_REF == main ]] && git rev-parse -q --verify HEAD^2 >/dev/null; then
+          # Marking a private draft ready starts a fresh run on the same commit.
+          if [[ $GITHUB_EVENT_NAME == pull_request && $PRIVATE_DRAFT == true ]]; then
+            scope="draft" parts=("$TEXT_TESTS")
+          # GitHub tests the merge, so HEAD^1 is main. A ready PR into another branch always runs
+          # everything because changing the base to main later doesn't start a new run.
+          elif [[ $GITHUB_EVENT_NAME == pull_request && $GITHUB_BASE_REF == main ]] && git rev-parse -q --verify HEAD^2 >/dev/null; then
             # Without renames, a file that moves is in the list with both names.
             changed=$(git diff --name-only --no-renames HEAD^1 HEAD)
             # grep says 1 if nothing is left. With any other error, this step fails, and CI with it.
@@ -100,6 +106,7 @@ jobs:
   # The one result to look at. Without always(), a failed part would only skip this job,
   # and GitHub counts a skipped job as a success.
   ci:
+    name: ${{ needs.checks.outputs.scope == 'draft' && 'only the short tests of a draft' || 'ci' }}
     if: always()
     needs: [checks, test]
     runs-on: ubuntu-latest

@@ -12,6 +12,7 @@ StateDirectoryMode=0700
 Environment=HOME=/var/lib/agent-board/%i
 EnvironmentFile=/etc/agent-board/%i.env
 EnvironmentFile=-/etc/agent-board/%i-cursor.env
+EnvironmentFile=-/etc/agent-board/%i-bots.env
 ExecStart=/usr/bin/env TRUST_ZONE=%i node scripts/poller.mjs
 Restart=on-failure
 RestartPreventExitStatus=78

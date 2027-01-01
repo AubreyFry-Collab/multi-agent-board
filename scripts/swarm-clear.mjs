@@ -4,7 +4,7 @@
 // confirmed that the project is gone. Without --confirm, it changes nothing and prints what is there.
 // The answer is one line of JSON. "state" stands for all of it. --confirm needs it back and clears nothing
 // if anything has changed since, because a new project can use the same ID. Running it twice does no harm.
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { closeSync, existsSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, rmdirSync, rmSync, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
@@ -68,6 +68,63 @@ function usage(root, project, file, seat, id) {
   }
 }
 
+// The wording that a real session followed. The ID is already checked, and nothing from the board goes in.
+const askArchive = id => `The project of this session is gone, and its operator has approved archiving this session. Archive exactly the session ${id}, which is this one, with your tool for archiving sessions. Don't archive any other session and never delete one. If you don't have such a tool, answer only: no tool`;
+const ARCHIVED = "is archived and cannot accept new messages";
+// A sleeping session first has to wake up. Tests may shorten the wait; production keeps 90 seconds.
+const waitMs = process.env.CLAUDE_ARCHIVE_WAIT_MS === undefined ? 90_000 : Math.max(0, Number(process.env.CLAUDE_ARCHIVE_WAIT_MS) || 0);
+
+function claudeDir(seat) {
+  const dir = process.env[seat === "claude1" ? "CLAUDE_CONFIG_DIR_ACCT1" : "CLAUDE_CONFIG_DIR_ACCT2"];
+  return dir && isAbsolute(dir) ? dir : null;
+}
+
+function askClaude(id, dir) {
+  const { HOME, PATH, LANG, USER } = process.env;
+  return new Promise(resolve => {
+    const child = spawn("claude", ["-p", askArchive(id), "--cloud", id, "--output-format", "json"], {
+      env: { HOME, PATH, LANG, USER, CLAUDE_CONFIG_DIR: dir }, cwd: HOME, stdio: ["ignore", "pipe", "pipe"],
+    });
+    let out = "";
+    const take = chunk => { if (out.length < 4096) out += chunk; };
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", take);
+    child.stderr.on("data", take);
+    let done = false;
+    const finish = text => { if (!done) { done = true; clearTimeout(timer); resolve(text); } };
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      child.stdout.destroy();
+      child.stderr.destroy();
+      finish(out);
+    }, 20_000);
+    child.on("error", () => finish(""));
+    child.on("close", () => finish(out));
+  });
+}
+
+async function requestClaude(seat, id) {
+  const dir = claudeDir(seat);
+  if (!dir) return { id, dir: null, already: false };
+  try {
+    return { id, dir, already: (await askClaude(id, dir)).includes(ARCHIVED) };
+  } catch {
+    return { id, dir, already: false };
+  }
+}
+
+// One check, and never a third message. Only the exact archived words count.
+async function checkClaude(asked) {
+  if (!asked.dir) return "no";
+  if (asked.already) return "yes";
+  try {
+    return (await askClaude(asked.id, asked.dir)).includes(ARCHIVED) ? "yes" : "no";
+  } catch {
+    return "no";
+  }
+}
+
 function archiveCodex(thread) {
   // As for wakes, pass only the CLI settings. Keep cleanup independent of the installed poller version.
   const { HOME, PATH, LANG, USER, XDG_CONFIG_HOME, CODEX_HOME } = process.env;
@@ -87,13 +144,14 @@ async function main() {
   const list = { type: "string", multiple: true, default: [] };
   const options = {
     "project-id": text, confirm: text, state: text, "cursor-agents-file": text,
-    registered: list, "archive-cursor": list, "archive-codex": list,
+    registered: list, "archive-cursor": list, "archive-codex": list, "archive-claude1": list, "archive-claude2": list,
   };
   const { "project-id": project, confirm, state, "cursor-agents-file": file, registered,
-    "archive-codex": threads, "archive-cursor": cursors } = parseArgs({ options }).values;
+    "archive-codex": threads, "archive-cursor": cursors, "archive-claude1": claude1, "archive-claude2": claude2 } = parseArgs({ options }).values;
   const { TRUST_ZONE: zone, HOME: home } = process.env;
   const board = registered.map(pair => pair.split("="));
-  const targets = [...threads.map(id => ["codex", id]), ...cursors.map(id => ["cursor", id])];
+  const targets = [...claude1.map(id => ["claude1", id]), ...claude2.map(id => ["claude2", id]),
+    ...threads.map(id => ["codex", id]), ...cursors.map(id => ["cursor", id])];
   const valid = pair => pair.length === 2 && Object.hasOwn(SEATS, pair[0]) && SEATS[pair[0]](pair[1]);
   if (!validProject(project) || !validZone(zone) || !home || !isAbsolute(home) || (file && !isAbsolute(file))
     || (confirm !== undefined && (confirm !== project || !state))
@@ -143,14 +201,38 @@ async function main() {
     throw new Error("changed");
   }
   const results = {};
+  const pending = [];
   for (const [seat, id] of targets) {
     const use = check(seat, id);
     if (use !== "free") results[id] = use;
-    else if (seat === "codex") results[id] = archiveCodex(id);
+    else pending.push([seat, id]);
+  }
+  const claude = pending.filter(([seat]) => seat === "claude1" || seat === "claude2");
+  const others = pending.filter(([seat]) => seat !== "claude1" && seat !== "claude2");
+  // Ask every Claude session at once, use the wait for Codex and Cursor, then check every Claude session at once.
+  const askedAt = Date.now();
+  const asked = await Promise.all(claude.map(async ([seat, id]) => [seat, id, await requestClaude(seat, id)]));
+  await Promise.all(others.map(async ([seat, id]) => {
+    // Claude requests run first, so check again right before this call.
+    const use = check(seat, id);
+    if (use !== "free") { results[id] = use; return; }
+    if (seat === "codex") results[id] = archiveCodex(id);
     else results[id] = await postCursor(`/v1/agents/${id}/archive`, {}, { env: process.env })
       .then(({ ok, status, conflict }) => ok || (status === 409 && conflict === "agent_archived") ? "yes"
         : status === 404 ? "not-found" : status === 410 ? "gone" : "no", () => "no");
+  }));
+  if (asked.some(([, , entry]) => entry.dir && !entry.already)) {
+    const left = waitMs - (Date.now() - askedAt);
+    if (left > 0) await new Promise(resolve => setTimeout(resolve, left));
   }
+  await Promise.all(asked.map(async ([seat, id, entry]) => {
+    // The wait can be long enough for another project to record this ID.
+    if (entry.dir && !entry.already) {
+      const use = check(seat, id);
+      if (use !== "free") { results[id] = use; return; }
+    }
+    results[id] = await checkClaude(entry);
+  }));
   if (saved) changeCursorRecord(file, project, current => {
     if (JSON.stringify(current) !== entry) throw new Error("changed");
   });

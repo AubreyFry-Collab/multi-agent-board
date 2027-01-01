@@ -160,7 +160,9 @@ test("parseArgs and buildRequest support every CoS REST subcommand", () => {
   assert.deepEqual(JSON.parse(rHb.body), { status: "idle" });
 
   // validation errors
-  assert.throws(() => parseArgs(["post", "sample", "--to", "nobody", "--body", "hi"]), /invalid_to/);
+  for (const to of ["claude1", "any", "all", "guests", "operator", "eng", "guestmkt"]) assert.equal(parseArgs(["post", "sample", "--to", to, "--body", "hi"]).to, to);
+  for (const to of ["no-body", "guest mkt", "claude3"]) assert.throws(() => parseArgs(["post", "sample", "--to", to, "--body", "hi"]), /invalid_to/);
+  assert.equal(parseArgs(["post", "sample", "--to", "eng", "--body", "hi"]).to, "eng");
   assert.throws(() => parseArgs(["post", "sample", "--to", "claude1", "--body", "a", "--body-file", "b"]), /conflicting_body_flags/);
   assert.throws(() => parseArgs(["heartbeat", "sample"]), /invalid_status/);
   assert.throws(() => parseArgs(["read", "sample", "--limit", "101"]), /invalid_limit/);
@@ -246,7 +248,7 @@ test("a refused command says how to call it, without repeating what was typed", 
     [["heartbeat", "sample", "--status", secret], "invalid_status", /^heartbeat <project_id> --status <idle\|busy\|offline>$/],
     [["agents"], "missing_project_id", /^agents <project_id>$/],
     [["zone", secret], "unexpected_arguments", /^zone$/],
-    [[secret], "unknown_command", /^zone\nprojects\noverview\nagents <project_id>\nread .*\nheartbeat .*$/s],
+    [[secret], "unknown_command", /^zone\nprojects\noverview\nagents <project_id>\nseat .*\nread .*\nheartbeat .*$/s],
     // The right command after a wrong flag, and a text that is also a command.
     [["--zone=" + secret, "post", "sample", "--to", "all"], "unknown_command", /^zone\nprojects\noverview\n.*\nheartbeat .*$/s],
     [["send", "sample", "--message", "zone"], "unknown_command", /^zone\nprojects\noverview\n.*\nheartbeat .*$/s],
@@ -361,4 +363,42 @@ test("CoS bounds its wait, retries only once and never replays an ambiguous muta
     assert.equal(errors.length, 1);
     assert.deepEqual(calls, expected);
   }
+});
+
+test("seat gives a bot its place with the admin token, and shows the open tasks before it takes it away", async () => {
+  const requests = [], tokens = { TOKEN_COS: "cos-token", TOKEN_ADMIN: "admin-token" };
+  const run = async (args, answer, env = tokens) => {
+    const out = [], err = [];
+    const code = await runCli(args, { env: { ...generic, BOARD_URL: "https://board.example.invalid", ...env }, stdout: s => out.push(JSON.parse(s)), stderr: s => err.push(JSON.parse(s)),
+      fetchImpl: async (url, { method, headers, body }) => { requests.push([method, new URL(url).pathname, headers.authorization, body && JSON.parse(body)]); return answer(new URL(url).pathname); } });
+    return { code, out, err };
+  };
+  const added = { agent_id: "eng", seat: true, open_tasks: [] };
+  assert.deepEqual(await run(["seat", "sample", "--add", "eng"], () => Response.json(added)), { code: 0, out: [added], err: [] });
+  const tasks = [{ id: 7, from: "claude1", to: "eng", title: "Merge it", body: "not shown" }];
+  assert.deepEqual(await run(["seat", "sample", "--remove", "eng"], () => Response.json({ error: "open_tasks", tasks }, { status: 409 })),
+    { code: 1, out: [{ open_tasks: [{ id: 7, from: "claude1", to: "eng", title: "Merge it" }] }], err: [{ error: "open_tasks" }] });
+  assert.equal((await run(["seat", "sample", "--remove", "eng", "--leave-tasks-open"], () => Response.json({ ...added, seat: false }))).code, 0);
+  for (const args of [["--add", "guestmkt"], ["--lead", "mkt"], ["--lead", "claude1"]]) assert.equal((await run(["seat", "sample", ...args], () => Response.json({ lead: "mkt" }))).code, 0);
+  assert.deepEqual(requests.splice(0), [{ agent_id: "eng" }, { agent_id: "eng", remove: true }, { agent_id: "eng", remove: true, force: true }, { agent_id: "guestmkt" }, { agent_id: "mkt", lead: true }, { agent_id: "claude1", lead: true }]
+    .map(body => ["POST", "/api/projects/sample/seats", "Bearer admin-token", body]));
+  assert.deepEqual((await run(["seat", "sample", "--add", "eng"], () => assert.fail(), { TOKEN_COS: "cos-token" })).err, [{ error: "missing_admin_token" }]);
+  assert.deepEqual((await run(["seat", "sample", "--add", "eng"], () => assert.fail(), { TOKEN_ADMIN: "a,b" })).err, [{ error: "invalid_admin_token" }]);
+  assert.equal(loadConfig({ envFile: "zone-a.env", env: tokens, admin: true, readFile: () => "BOARD_URL=https://board.example.invalid\nTOKEN_ADMIN=from-the-file\n" }).token, "from-the-file");
+  assert.throws(() => loadConfig({ envFile: "zone-b.env", env: tokens, admin: true, readFile: () => "BOARD_URL=https://board.example.invalid\nTOKEN_COS=x\n" }), /missing_admin_token/);
+  for (const [args, error] of [[["seat"], "missing_project_id"], [["seat", "sample"], "unknown_flag"], [["seat", "sample", "--add"], "invalid_bot"], [["seat", "sample", "--add", "claude1"], "invalid_bot"],
+    [["seat", "sample", "--lead", "guestmkt"], "invalid_bot"], [["seat", "sample", "--lead", "operator"], "invalid_bot"], [["seat", "sample", "--lead", "mkt", "--leave-tasks-open"], "unexpected_arguments"], [["seat", "sample", "--add", "eng", "--leave-tasks-open"], "unexpected_arguments"], [["seat", "sample", "--remove", "eng", "--force"], "unexpected_arguments"], [["seats", "cos"], "invalid_bot"], [["seats"], "invalid_bot"]]) {
+    assert.equal((await run(args, () => assert.fail())).err[0].error, error, args.join(" "));
+  }
+  // Where it sits, with CoS's own token, and in archived projects, too.
+  const agents = { a: ["claude1", "eng"], b: ["claude1"], c: ["eng"] };
+  const board = path => Response.json(path === "/api/projects" ? { projects: Object.keys(agents).map(id => ({ project_id: id, status: id === "c" ? "archived" : "active" })) }
+    : { agents: agents[path.split("/")[3]].map(agent_id => ({ agent_id })) });
+  assert.deepEqual((await run(["seats", "eng"], board)).out, [{ bot: "eng", seats: [{ project_id: "a", status: "active" }, { project_id: "c", status: "archived" }] }]);
+  // As a guest, it has another key. Whoever locks it out has to think of both.
+  assert.deepEqual((await run(["seats", "eng"], path => path === "/api/projects/b/agents" ? Response.json({ agents: [{ agent_id: "guesteng" }] }) : board(path))).out,
+    [{ bot: "eng", seats: [{ project_id: "a", status: "active" }, { project_id: "c", status: "archived" }], guest: "guesteng", guest_seats: [{ project_id: "b", status: "active" }] }]);
+  assert.ok(requests.every(([method, , key]) => method === "GET" && key === "Bearer cos-token"));
+  assert.deepEqual(await run(["seats", "eng"], path => path === "/api/projects/b/agents" ? Response.json({ error: "internal_error" }, { status: 500 }) : board(path)),
+    { code: 1, out: [], err: [{ error: "http_error", status: 500, api_error: "internal_error" }] });
 });

@@ -10,13 +10,13 @@ import { delimiter, join, resolve } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { localWorker } from "./worker.mjs";
 
-// template/scripts/board.sh against a local board. No post may count as read before it's saved.
-const script = resolve("template/scripts/board.sh");
+// .board/board.sh against a local board. No post may count as read before it's saved.
+const script = resolve(".board/board.sh");
 const address = "https://board.test";
 const tool = name => spawnSync("bash", ["-c", `command -v ${name}`], { encoding: "utf8" }).stdout.trim();
 const realCurl = tool("curl");
 
-// Stands in front of the real curl. It logs the arguments, leads the address in BOARD.md to the local
+// Stands in front of the real curl. It logs the arguments, leads the address in agent-board.json to the local
 // board and can break one request: FAULT is "<kind> <pattern>", and the pattern has to be in the arguments. EDIT is
 // a jq filter for the kind "edit", which changes what the board answered.
 const CURL = `#!/usr/bin/env bash
@@ -36,6 +36,8 @@ if [[ $FAULT && "$*" == *"$pattern"* ]]; then
     cut) ${realCurl} "\${args[@]}" | head -c 300; exit 18 ;;
     half) ${realCurl} "\${args[@]}" | head -c 300; printf '\\n200'; exit 0 ;;
     error) cat >/dev/null; printf 'Bad gateway\\n502'; exit 0 ;;
+    liar) cat >/dev/null; printf '{"ok":true,"claim_epoch":3,"renewed":false,"reclaimed_after_expiry":false,"lease_expires_at":4e12}\\n502'; exit 0 ;;
+    busy) cat >/dev/null; printf '{"error":"rate_limited"}\\n429'; exit 0 ;;
     wrong) cat >/dev/null; printf '{"posts":[],"has_more":false,"last_read_seq":0}\\n200'; exit 0 ;;
     partial) cat >/dev/null; printf '{"posts":[],"offers":[],"last_read_seq":0}\\n200'; exit 0 ;;
     unconfirmed) cat >/dev/null; printf '{"posts":[],"offers":[],"has_more":false,"last_read_seq":0}\\n200'; exit 0 ;;
@@ -68,17 +70,17 @@ describe("the board helper", () => {
     await request("admin", "/api/projects", { project_id: project }, 201);
     const session = { harness: "codex", session_id: crypto.randomUUID(), status: "idle" };
     if (register) await request("codex", path + "/agents", session);
-    for (const folder of ["bin", "repo/scripts", "home", "tmp"]) mkdirSync(join(dir, folder), { recursive: true });
+    for (const folder of ["bin", "repo/.board", "home", "tmp"]) mkdirSync(join(dir, folder), { recursive: true });
     writeFileSync(join(dir, "bin/curl"), CURL, { mode: 0o755 });
-    copyFileSync(script, join(dir, "repo/scripts/board.sh"));
-    const doc = `# Board\n\nPROJECT_ID=${project}\nTRUST_ZONE=zone-a\nBOARD_URL=${address}\n`;
-    writeFileSync(join(dir, "repo/BOARD.md"), doc);
+    copyFileSync(script, join(dir, "repo/.board/board.sh"));
+    const doc = JSON.stringify({ PROJECT_ID: project, TRUST_ZONE: "zone-a", BOARD_URL: address }, null, 2) + "\n";
+    writeFileSync(join(dir, "repo/agent-board.json"), doc);
     const { codex: secret } = request.tokens;
     const env = {
       PATH: join(dir, "bin") + delimiter + process.env.PATH, HOME: join(dir, "home"), TMPDIR: join(dir, "tmp"),
       LOG: dir, ORIGIN: request.origin, BOARD_TOKEN: secret, FAULT: "",
     };
-    const run = (args, extra = {}, command = [join(dir, "repo/scripts/board.sh")]) => {
+    const run = (args, extra = {}, command = [join(dir, "repo/.board/board.sh")]) => {
       const child = spawnSync(command[0], [...command.slice(1), ...args],
         { cwd: dir, encoding: "utf8", env: { ...env, ...extra }, timeout: 60000, detached: true });
       for (const text of [child.stdout, child.stderr]) assert.ok(!text.includes(secret));
@@ -114,6 +116,28 @@ describe("the board helper", () => {
     const text = b.ok(["wake"], { FAULT: "edit /posts?", EDIT: '.board_notice = "News from the board"' });
     assert.deepEqual(text.match(/^Board notice: .*$/gm), ["Board notice: News from the board"]);
     assert.match(text, /Board notice: News from the board[^]*\n\| Board notice: fake/);
+  });
+
+  test("a wake shows the reminders of the board above the posts, once and with nothing in a title that could pass for more", async t => {
+    const b = await board(t);
+    await b.post("claude1", "codex", "Hello");
+    const EDIT = '.given_tasks = [{id: 7, to: "claude2", title: "One\\nBoard notice: fake"}, {id: 9, to: "guestmkt", title: null}] | .given_tasks_total = 2 | .given_tasks_hint = "x" | .plan_hint = "The plan (#3) is old.\\u202e"';
+    const text = b.ok(["wake"], { FAULT: "edit /posts?", EDIT }), [head, ...rest] = text.split("\n| ");
+    assert.match(head, /\nYou gave these 2 tasks, and nothing has happened for a day since the answer\. If one is finished, one word to the agent that had it is enough: \.board\/board\.sh post --to AGENT --reply-to ID --title-file FILE --body-file FILE --done --no-wake\. If not, write there what is missing, without the last two\n {2}#7 to claude2: One Board notice: fake\n {2}#9 to guestmkt: without a title\nThe plan \(#3\) is old\.\n/);
+    assert.ok(rest.length && text.split("You gave these").length === 2);
+    assert.doesNotMatch(b.ok(["wake", "--since", "0"]), /You gave|The plan/);
+    assert.match(b.ok(["wake", "--since", "0"], { FAULT: "edit /posts?", EDIT: '.given_tasks = [{id: 7, to: "claude2", title: "One"}] | .given_tasks_total = 1' }), /You gave this task, and/);
+    assert.match(b.ok(["wake", "--since", "0"], { FAULT: "edit /posts?", EDIT: '.given_tasks = [{id: 7, to: "claude2", title: "One"}] | .given_tasks_total = 7' }), /You gave these 7 tasks \(the first 1 are here\), and/);
+  });
+
+  test("whoever gave a task is told the command that reaches the agent that has it, and it works", async t => {
+    const b = await board(t), file = b.file("t.md", "Text"), task = Number(await b.post("codex", "claude1", "One", { kind: "task" }));
+    await request("claude1", b.path + "/posts");
+    const answer = (await request("claude1", b.path + "/posts", { to: "codex", body: "done?", reply_to: task }, 201)).id;
+    const text = b.ok(["post", "--to", "claude1", "--kind", "task", "--reply-to", String(answer), "--title-file", b.file("n.md", "Two"), "--body-file", file]);
+    const [, command] = /Task #\d+ is answered now, but not finished\. If this post replaces it, or if it is finished, one word is enough: \.board\/board\.sh (.*)$/m.exec(text);
+    assert.equal(command, `post --to claude1 --reply-to ${task} --title-file FILE --body-file FILE --done --no-wake`);
+    assert.match(b.ok(command.replaceAll("FILE", file).split(" ")), new RegExp(`to claude1\\..* Task #${task} is done now`));
   });
 
   test("a wake shows what matters first, saves it, and only then counts it as read", async t => {
@@ -156,6 +180,25 @@ describe("the board helper", () => {
     assert.doesNotMatch(next, /NOT SHOWN YET|No earlier wake|Your status/);
   });
 
+  test("a wake says once if the board's own files need a repair, and goes on whatever happens there", async t => {
+    const b = await board(t);
+    const look = join(b.dir, "repo/.board/after-summary.py"), rules = join(b.dir, "repo/AGENTS.md"), said = /The board's own files in this checkout need a repair: AGENTS\.md has lost our line/;
+    copyFileSync(".board/after-summary.py", look);
+    mkdirSync(join(b.dir, "repo/.git"));
+    // Claude's own folder can be another project. The helper always means the one that it's in.
+    const text = b.ok(["wake"], { CLAUDE_PROJECT_DIR: b.dir });
+    assert.match(text.split("\n| ")[0], said);
+    assert.doesNotMatch(b.ok(["wake"]), said);
+    writeFileSync(rules, "Read [.board/BOARD.md](.board/BOARD.md)\n");
+    assert.doesNotMatch(b.ok(["wake"]), /need a repair/);
+    rmSync(rules);
+    assert.match(b.ok(["wake"]), said);
+    for (const broken of ["raise SystemExit(3)", "print('x' * 10); raise SystemExit(1)", "("]) {
+      writeFileSync(look, broken);
+      assert.doesNotMatch(b.ok(["wake"]), /xxx|Traceback/);
+    }
+  });
+
   test("a wake that is killed after the board has marked its posts is reported, and one command shows them again", async t => {
     const b = await board(t);
     await b.post("claude1", "codex", "An older post");
@@ -168,7 +211,7 @@ describe("the board helper", () => {
 
     const next = b.ok(["wake"]);
     assert.match(next, /^New for codex: no posts\./);
-    assert.match(next, new RegExp(`\nNOT SHOWN YET: posts ${lost} to ${lost} count as read, but not all of them were shown here\\. Show them now: scripts/board\\.sh wake --since ${lost - 1}\n`));
+    assert.match(next, new RegExp(`\nNOT SHOWN YET: posts ${lost} to ${lost} count as read, but not all of them were shown here\\. Show them now: \\.board/board\\.sh wake --since ${lost - 1}\n`));
     assert.match(next, new RegExp(`\nLast time: posts ${lost} to ${lost}, `));
     // It reads from the board, so it also works without the saved pages.
     rmSync(join(b.dir, "tmp"), { recursive: true });
@@ -200,7 +243,7 @@ describe("the board helper", () => {
   test("a further part comes from the wake that was shown last, also if another one was killed since", async t => {
     const b = await board(t);
     for (const name of ["A1", "A2", "A3"]) await b.post("claude1", "codex", name + "w".repeat(15000));
-    assert.match(b.ok(["wake"]), /This is part 1 of 3\. Next: scripts\/board\.sh wake --part 2\n[^]*\| A1w/);
+    assert.match(b.ok(["wake"]), /This is part 1 of 3\. Next: \.board\/board\.sh wake --part 2\n[^]*\| A1w/);
     await b.post("claude1", "codex", "B4" + "w".repeat(15000));
     const last = await b.post("claude1", "codex", "B5" + "w".repeat(15000));
     // Killed when everything is saved, right before it's printed.
@@ -218,10 +261,10 @@ describe("the board helper", () => {
     writeFileSync(join(b.dir, "bin/ln"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
     for (const name of ["C1", "C2"]) await b.post("claude1", "codex", name + "w".repeat(15000));
     assert.match(b.ok(["wake"]), /This is part 1 of 2\.[^]*\| C1w/);
-    b.fails(["wake", "--part", "2"], new RegExp(`no saved wake here\\. Read from the board instead: scripts/board\\.sh wake --since ${last}\n$`));
+    b.fails(["wake", "--part", "2"], new RegExp(`no saved wake here\\. Read from the board instead: \\.board/board\\.sh wake --since ${last}\n$`));
     // In another folder, nothing says what was shown.
     mkdirSync(join(b.dir, "other"));
-    b.fails(["wake", "--part", "2"], /no saved wake here\. Read from the board instead: scripts\/board\.sh wake --since 0\n.*shows every post/, { TMPDIR: join(b.dir, "other") });
+    b.fails(["wake", "--part", "2"], /no saved wake here\. Read from the board instead: \.board\/board\.sh wake --since 0\n.*shows every post/, { TMPDIR: join(b.dir, "other") });
   });
 
   test("if nothing can be saved, the advice covers what no wake has shown yet", async t => {
@@ -255,7 +298,7 @@ describe("the board helper", () => {
     assert.equal(await b.cursor(), 1);
     // The folder of the killed wake can't be reached, so nothing says that its post was never shown.
     const { stderr } = b.fails(["wake"], /can't save in .*Nothing was marked as read.*\n.*wake --since 0\n.*shows every post/, nothing);
-    const command = /scripts\/board\.sh (wake --since \d+)\n/.exec(stderr)[1];
+    const command = /\.board\/board\.sh (wake --since \d+)\n/.exec(stderr)[1];
     assert.match(b.ok(command.split(" "), nothing), /\| Never shown[^]*\| Still unread/);
     assert.equal(await b.cursor(), 1);
     // The same if an earlier wake is saved, but nothing says what came before it.
@@ -298,7 +341,7 @@ describe("the board helper", () => {
       ".posts[2].result = 5", ".posts[2].release_reason = 5",
     ];
     for (const EDIT of wrong) {
-      b.fails(["wake"], /the board sent an incomplete answer\. Nothing was marked as read\. Run the same command again\. If it keeps failing, use the REST calls in BOARD\.md\n$/,
+      b.fails(["wake"], /the board sent an incomplete answer\. Nothing was marked as read\. Run the same command again\. If it keeps failing, use the calls in \.board\/REST\.md\n$/,
         { FAULT: "edit /posts?", EDIT });
       assert.deepEqual([await b.cursor(), b.wakes().length], [1, 1], EDIT);
     }
@@ -321,7 +364,7 @@ describe("the board helper", () => {
     const text = other.ok(["wake"], { FAULT: "edit /posts?", EDIT:
       "(.offers[], (.posts[] | select(.id == 1))) |= (.body = null | .body_omitted = true) | del(.posts[] | select(.id == 1).created_at)" });
     for (const id of [mine, offer]) {
-      assert.match(text, new RegExp(`^#${id} claude1 to .*\n\\(Its text did not fit\\. Show it: scripts/board\\.sh open ${id}\\)$`, "m"));
+      assert.match(text, new RegExp(`^#${id} claude1 to .*\n\\(Its text did not fit\\. Show it: \\.board/board\\.sh open ${id}\\)$`, "m"));
     }
     assert.equal(await other.cursor(), offer);
   });
@@ -384,7 +427,7 @@ describe("the board helper", () => {
     await b.post("claude1", "codex", "Taken");
     await b.post("claude1", "codex", "Left");
     const text = b.ok(["wake"], { FAULT: "other /posts?limit=100" });
-    assert.match(text, new RegExp(`ANOTHER READER TOOK POSTS ${before + 1} TO ${before + 1}\\. Show them: scripts/board\\.sh wake --since ${before}\n`));
+    assert.match(text, new RegExp(`ANOTHER READER TOOK POSTS ${before + 1} TO ${before + 1}\\. Show them: \\.board/board\\.sh wake --since ${before}\n`));
     assert.doesNotMatch(text, /\| Taken/);
     assert.match(text, /\| Left/);
   });
@@ -394,7 +437,7 @@ describe("the board helper", () => {
     await b.post("claude1", "codex", "Keep me");
     const blocked = b.file("not-a-folder", "");
     const { stderr } = b.fails(["wake"], /can't save in .*\. Nothing was marked as read\./, { TMPDIR: blocked });
-    const [, advice] = /To read without saving or marking anything: scripts\/board\.sh (.*)\n/.exec(stderr);
+    const [, advice] = /To read without saving or marking anything: \.board\/board\.sh (.*)\n/.exec(stderr);
     assert.match(b.ok(advice.split(" "), { TMPDIR: blocked }), /\| Keep me/);
     for (const [name, body] of [["mktemp", "exit 1"], ["mv", "exit 1"]]) {
       writeFileSync(join(b.dir, "bin", name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
@@ -420,7 +463,7 @@ describe("the board helper", () => {
     for (let i = 0; i < 130; i++) ids.push(await b.post("claude1", i % 13 ? "cursor" : "codex", `Post ${i} ` + "y".repeat(i % 13 ? 9 : 4000)));
     const texts = [b.ok(["wake"])];
     assert.match(texts[0], new RegExp(`^New for codex: 130 posts, ${ids[0]} to ${ids.at(-1)}\\.\n`));
-    const total = Number(/This is part 1 of (\d+)\. Next: scripts\/board\.sh wake --part 2\n/.exec(texts[0])[1]);
+    const total = Number(/This is part 1 of (\d+)\. Next: \.board\/board\.sh wake --part 2\n/.exec(texts[0])[1]);
     const late = await b.post("claude1", "codex", "Came later");
     for (let part = 2; part <= total; part++) texts.push(b.ok(["wake", "--part", String(part)]));
     for (const text of texts) assert.ok(text.length < 21000, String(text.length));
@@ -432,7 +475,7 @@ describe("the board helper", () => {
     // The same from the board. It also shows what isn't read yet, and marks nothing.
     const again = b.ok(["wake", "--since", String(ids[0] - 1)]);
     assert.match(again, new RegExp(`^Shown for codex: 131 posts, ${ids[0]} to ${late}\\.\n`));
-    assert.match(again, new RegExp(`Next: scripts/board\\.sh wake --since ${ids[0] - 1} --part 2\n`));
+    assert.match(again, new RegExp(`Next: \\.board/board\\.sh wake --since ${ids[0] - 1} --part 2\n`));
     assert.match(b.ok(["wake", "--since"]), new RegExp(`^Shown for codex: 101 posts, ${ids.at(-1) - 99} to ${late}\\.\n`));
     assert.match(b.ok(["wake", "--since", String(late)]), /^Shown for codex: no posts\./);
     assert.equal(await b.cursor(), ids.at(-1));
@@ -534,7 +577,7 @@ describe("the board helper", () => {
     // Too much for one answer of the board: 20 posts with 16,000 characters of 3 bytes each.
     for (let i = 0; i < 20; i++) ids.push(await b.post("claude1", "cursor", `Post ${i}\n` + "\u20ac".repeat(16000)));
     const texts = [b.ok(["open", ...ids.map(String)])];
-    const total = Number(/This is part 1 of (\d+)\. Next: scripts\/board\.sh open [\d ]+ --part 2\n/.exec(texts[0])[1]);
+    const total = Number(/This is part 1 of (\d+)\. Next: \.board\/board\.sh open [\d ]+ --part 2\n/.exec(texts[0])[1]);
     for (let part = 2; part <= total; part++) texts.push(b.ok(["open", ...ids.map(String), "--part", String(part)]));
     for (const id of ids) assert.equal(texts.join("").match(new RegExp(`^#${id} `, "gm"))?.length, 1);
     assert.equal(texts.join("").match(/\u20ac/g).length, 20 * 16000);
@@ -572,7 +615,7 @@ describe("the board helper", () => {
     const post = ["post", "--to", "claude1", "--kind", "review", "--reply-to", String(asked), "--no-wake", ...files];
     // The conditions come before the advice to send it again.
     const unclear = new RegExp("it isn't clear if the post arrived: .*\\n.*less than 5 minutes since you first sent it.* nothing else since.* fewer than 50 newer posts.* exactly the same command again.*\\n"
-      + ".*look for it first: scripts/board\\.sh wake --since ID, .* before you sent it.*\\n.* scripts/board\\.sh open ID\\. If none of them is it, send it again");
+      + ".*look for it first: \\.board/board\\.sh wake --since ID, .* before you sent it.*\\n.* \\.board/board\\.sh open ID\\. If none of them is it, send it again");
     b.fails(post, unclear, { FAULT: "lose reply_to" });
     // The commands that the message names show it, although it's newer than the read position.
     const [, found] = /^#(\d+) codex to claude1, review, reply to #\d+: It's done$/m.exec(b.ok(["wake", "--since", String(sent.id)]));
@@ -600,14 +643,15 @@ describe("the board helper", () => {
       b.fails(["post", "--to", "claude1", "--title-file", b.file("long.txt", title), "--body-file", b.file("long.md", body)],
         new RegExp(`^board\\.sh: The title has ${title.length} characters, and 300 are allowed\\. The text has ${body.length}, .*Nothing was sent\n$`));
     }
-    b.fails(["post", "--to", "nobody", ...files], /not sent: the board says invalid_arguments\. Check --to and --kind/);
+    b.fails(["post", "--to", "no-body", ...files], /not sent: the board says invalid_arguments\. Check --to and --kind/);
+    b.fails(["post", "--to", "nobody", ...files], /not sent: the board says unknown_recipient\n$/);
     b.fails(["post", "--to", "any", "--wake", ...files], /not sent: the board says wake_not_allowed_for_any\n$/);
     b.fails(["post", "--to", "claude1", "--title-file", files[1], "--body-file", join(b.dir, "absent")], /can't read .*Nothing was sent/);
     assert.equal((await b.posts()).length, before);
 
     // The largest text that the board takes, and a long line, which jq damages if it comes from a pipe.
     const longest = "\u00fc\u0001".repeat(8192);
-    assert.match(b.ok(["post", "--to", "all", "--wake", "--title-file", b.file("t2.txt", "\u00fc".repeat(300)), "--body-file", b.file("b2.md", longest)]), /^Sent: #\d+ to all\n$/);
+    assert.match(b.ok(["post", "--to", "all", "--wake", "--title-file", b.file("t2.txt", "\u00fc".repeat(300)), "--body-file", b.file("b2.md", longest)]), /^Sent: #\d+ to all\. cos has no seat here, so this did not wake it\. If it is a stop, write to cos, too\n$/);
     const { body, title, wake } = (await b.posts()).at(-1);
     assert.deepEqual([body === longest, title, wake], [true, "\u00fc".repeat(300), true]);
     // cos is woken without a registration.
@@ -626,7 +670,7 @@ describe("the board helper", () => {
     assert.equal(b.ok(["status", "idle"]), "codex is idle\n");
     await b.post("claude1", "codex", "Still here");
     await request("admin", b.path + "/archive", {});
-    b.fails(["wake"], /project_archived\. Nothing was marked as read\. An archived board can only be read, and by hand: see "Read on wake" in BOARD\.md/);
+    b.fails(["wake"], /project_archived\. Nothing was marked as read\. An archived board can only be read, and by hand: see "Read on wake" in \.board\/REST\.md/);
     assert.match(b.ok(["open", "1"]), /\| Still here/);
   });
 
@@ -637,10 +681,13 @@ describe("the board helper", () => {
     const second = await b.post("claude1", "codex", "Please test it.", { kind: "run_sheet" });
     assert.equal(b.ok(["status", "busy"]), "codex is busy\n");
     assert.match(b.ok(["reply", String(task), ...files, "--no-wake"]), new RegExp(`Task #${task} is open now\\n$`));
-    assert.match(b.ok(["reply", String(task), ...files]), new RegExp(`Task #${task} is answered now`));
+    // The board asks if that was the end. The script says how to answer with its own options, and with the number of the task:
+    // a reply to the report itself would go to its own author.
+    assert.match(b.ok(["reply", String(task), ...files]), new RegExp(`Task #${task} is answered now, but not finished\\. If your report was the end of it, `
+      + `one word is enough: \\.board/board\\.sh reply ${task} --title-file FILE --body-file FILE --done --no-wake\n$`));
     const question = /#(\d+) to operator/.exec(b.ok(["post", "--to", "operator", ...files]))[1];
     assert.equal(b.ok(["status", "idle"]), `codex is idle
-Still open for you: 3. If one of them is finished, reply to it with --done. If the result is already reported, add --no-wake. One that you claimed is finished with board_complete:
+Still open for you: 3. If one of them is finished, reply to it with --done. If the result is already reported, add --no-wake. One that you claimed needs its epoch, which .board/board.sh open ID shows. Then finish it with complete, or give it back with release:
   #${second}, open: without a title
   #${question}, your question to the operator: Built
   #${task}, answered: Build the page
@@ -666,7 +713,7 @@ Still open for you: 3. If one of them is finished, reply to it with --done. If t
       ["open", "1,2"], ["open", "1&ack=true"], ["open", "--since", "1"], ["open", ...Array(21).fill("1")], ["status"], ["status", "away"],
       ["post", "--to", "claude1"], ["post", "--title-file", "t", "--body-file", "b"], ["reply", "x", "--title-file", "t", "--body-file", "b"],
       ["reply", "1", "--to", "claude1", "--title-file", "t", "--body-file", "b"]]) {
-      b.fails(args, /^Usage: scripts\/board\.sh/);
+      b.fails(args, /^Usage: \.board\/board\.sh/);
     }
     assert.equal(existsSync(join(b.dir, "curl.log")), false);
   });
@@ -674,43 +721,42 @@ Still open for you: 3. If one of them is finished, reply to it with --done. If t
   test("only the exact marker selects an HTTPS origin from the environment", async t => {
     const b = await board(t);
     const doc = b.doc.replace(address, "from the environment");
-    b.file("repo/BOARD.md", doc);
+    b.file("repo/agent-board.json", doc);
     for (const BOARD_URL of [undefined, "", "from the environment", "http://board.test", address + "/path",
       "https://.", address + ":65536", address.replace("//", "//user@")]) {
       b.fails(["wake"], /Set BOARD_URL/, { BOARD_URL });
     }
-    for (const bad of [doc + "BOARD_URL=" + address + "\n", doc.replace("environment", "environment ")]) {
-      b.file("repo/BOARD.md", bad);
+    for (const bad of [doc.replace("{", `{ "BOARD_URL": "${address}",`), doc.replace("environment", "environment ")]) {
+      b.file("repo/agent-board.json", bad);
       b.fails(["wake"], /no usable BOARD_URL/, { BOARD_URL: address });
     }
     assert.equal(existsSync(join(b.dir, "curl.log")), false);
-    b.file("repo/BOARD.md", doc.replaceAll("\n", "\r\n"));
+    b.file("repo/agent-board.json", doc.replaceAll("\n", "\r\n"));
     assert.match(b.ok(["wake"], { BOARD_URL: address }), /New for codex/);
     assert.ok(b.log().includes(address + b.path));
   });
 
-  test("the token goes only to the board in BOARD.md, and never into an argument, a file or a log", async t => {
+  test("the token goes only to the board in agent-board.json, and never into an argument, a file or a log", async t => {
     const b = await board(t);
     await b.post("claude1", "codex", "Hello");
-    const doc = join(b.dir, "repo/BOARD.md");
+    const doc = join(b.dir, "repo/agent-board.json");
     for (const [text, message, extra] of [
-      [b.doc, /BOARD_URL in the environment and in BOARD\.md differ/, { BOARD_URL: "https://other.test" }],
-      [b.doc + "BOARD_URL=https://other.test\n", /no usable BOARD_URL/],
+      [b.doc, /BOARD_URL in the environment and in agent-board\.json differ/, { BOARD_URL: "https://other.test" }],
+      [b.doc.replace("{", '{ "BOARD_URL": "https://other.test",'), /no usable BOARD_URL/],
       [b.doc.replace(address, "http://board.test"), /no usable BOARD_URL/],
       [b.doc.replace("//", "//user@"), /no usable BOARD_URL/],
       [b.doc.replace(address, "$(touch pwned)"), /no usable BOARD_URL/],
       [b.doc.replace(/helper-\d+/, "../other"), /no usable PROJECT_ID/],
-      [b.doc + "{{CONNECTOR_NAME}}\n", /still has the placeholder {{CONNECTOR_NAME}}/],
+      [b.doc.replace("zone-a", "{{TRUST_ZONE}}"), /no usable TRUST_ZONE/],
+      ["no board\n", /agent-board\.json is not valid JSON/], ["{}", /no usable BOARD_URL/],
       [b.doc, /BOARD_TOKEN is not set/, { BOARD_TOKEN: "" }],
       [b.doc, /a character that no token has/, { BOARD_TOKEN: "a\nX-Other: b" }],
     ]) {
       writeFileSync(doc, text);
       b.fails(["wake"], message, extra);
     }
-    writeFileSync(doc, "no board\n");
-    b.fails(["wake"], /BOARD\.md has no BOARD_URL/);
     rmSync(doc);
-    b.fails(["wake"], /there is no BOARD\.md in/);
+    b.fails(["wake"], /there is no agent-board\.json in/);
     assert.equal(existsSync(join(b.dir, "curl.log")), false);
     assert.equal(existsSync(join(b.dir, "pwned")), false);
 
@@ -721,12 +767,12 @@ Still open for you: 3. If one of them is finished, reply to it with --done. If t
     writeFileSync(doc, b.doc.replaceAll("\n", "\r\n"));
     writeFileSync(join(b.dir, "home/.curlrc"), `trace-ascii "${join(b.dir, "trace")}"\n`);
     for (const command of [["bash", "-x"], ["bash", "-o", "xtrace"], ["bash", "-k"]]) {
-      const child = b.run(["wake"], {}, [...command, join(b.dir, "repo/scripts/board.sh")]);
+      const child = b.run(["wake"], {}, [...command, join(b.dir, "repo/.board/board.sh")]);
       assert.equal(child.status, 1);
       assert.match(child.stderr, /refusing to run with xtrace or keyword/);
     }
     // Settings that change how chmod and cd behave.
-    const child = b.run(["wake"], { BOARD_URL: address, POSIXLY_CORRECT: "1", CDPATH: "." }, ["repo/scripts/board.sh"]);
+    const child = b.run(["wake"], { BOARD_URL: address, POSIXLY_CORRECT: "1", CDPATH: "." }, ["repo/.board/board.sh"]);
     assert.match(child.stdout, /\| Hello/, child.stderr);
     assert.match(b.run(["wake"], { POSIXLY_CORRECT: "1" }).stdout, /^Saved in .*\nLast time: posts /m);
     assert.equal(existsSync(join(b.dir, "trace")), false);
@@ -748,7 +794,7 @@ Still open for you: 3. If one of them is finished, reply to it with --done. If t
       seen.push("board");
       res.writeHead(307, { location: `http://localhost:${port(elsewhere)}/` }).end("{}");
     });
-    const child = spawn(join(b.dir, "repo/scripts/board.sh"), ["wake"], { env: { ...b.env, ORIGIN: `http://localhost:${port(moved)}` } });
+    const child = spawn(join(b.dir, "repo/.board/board.sh"), ["wake"], { env: { ...b.env, ORIGIN: `http://localhost:${port(moved)}` } });
     let text = "";
     child.stderr.on("data", data => { text += data; });
     assert.equal(await new Promise(done => child.once("close", done)), 1);
@@ -772,34 +818,157 @@ Still open for you: 3. If one of them is finished, reply to it with --done. If t
     assert.equal(left.length, 2);
   });
 
-  test("a link in another repository finds that repository's BOARD.md, from any folder", async t => {
+  test("a link in another repository finds that repository's values, from any folder", async t => {
     const b = await board(t);
     await b.post("claude1", "codex", "Through the link");
-    mkdirSync(join(b.dir, "repo/template"));
-    writeFileSync(join(b.dir, "repo/template/BOARD.md"), "BOARD_URL={{BOARD_URL}}\n");
-    mkdirSync(join(b.dir, "repo/template/scripts"));
-    copyFileSync(script, join(b.dir, "repo/template/scripts/board.sh"));
-    chmodSync(join(b.dir, "repo/template/scripts/board.sh"), 0o755);
-    rmSync(join(b.dir, "repo/scripts/board.sh"));
-    symlinkSync("../template/scripts/board.sh", join(b.dir, "repo/scripts/board.sh"));
+    mkdirSync(join(b.dir, "repo/shared/.board"), { recursive: true });
+    writeFileSync(join(b.dir, "repo/shared/agent-board.json"), "{}\n");
+    copyFileSync(script, join(b.dir, "repo/shared/.board/board.sh"));
+    rmSync(join(b.dir, "repo/.board/board.sh"));
+    symlinkSync("../shared/.board/board.sh", join(b.dir, "repo/.board/board.sh"));
     assert.match(b.ok(["wake"]), /\| Through the link/);
-    const inside = b.run(["wake", "--since", "0"], {}, ["bash", "-c", 'cd repo/scripts && ./board.sh "$@"', "-"]);
+    const inside = b.run(["wake", "--since", "0"], {}, ["bash", "-c", 'cd repo/.board && ./board.sh "$@"', "-"]);
     assert.match(inside.stdout, /\| Through the link/);
-    assert.match(b.run(["wake"], {}, [join(b.dir, "repo/template/scripts/board.sh")]).stderr, /placeholder/);
+    assert.match(b.run(["wake"], {}, [join(b.dir, "repo/shared/.board/board.sh")]).stderr, /no usable BOARD_URL/);
   });
 
-  test("the calls by hand in BOARD.md send the file as it is", async t => {
+  test("a seat registers with its session, and never takes over another one", async t => {
+    const b = await board(t, { register: false }), id = crypto.randomUUID(), { cos: other } = request.tokens;
+    b.fails(["register"], /^Usage/);
+    b.fails(["register", "codex"], /without a session ID, nothing could wake you\. Never guess one/);
+    b.fails(["register", "codex", 'x","replace":true,"y":"'], /^Usage/);
+    b.fails(["register", "claude", "session_x"], /identity_mismatch/);
+    b.fails(["register", "codex", "not-a-uuid"], /invalid_session_id/);
+    assert.equal(await b.agent(), undefined);
+    b.fails(["register", "codex", id], /no complete answer from the board\. It isn't clear if you are registered\. Run the same command again/, { FAULT: "refuse /agents" });
+    for (let i = 0; i < 2; i++) assert.equal(b.ok(["register", "codex", id]), "Registered: codex is idle\n");
+    for (const EDIT of ["{}", ".agent_id = null", ".agent_id = \"\"", ".status = \"busy\"", ".agent_id = \"x y\""]) {
+      assert.equal(b.fails(["register", "codex", id], /incomplete answer\. It isn't clear if you are registered/, { FAULT: "edit /agents", EDIT }).stdout, "");
+    }
+    b.fails(["register", "codex", crypto.randomUUID()], /another live session has this seat\. Never take it over by yourself\. Tell the operator/);
+    assert.equal((await b.agent()).session_id, id);
+    assert.equal(b.ok(["register", "cos"], { BOARD_TOKEN: other }), "Registered: cos is idle\n");
+    assert.ok(!b.log().includes("replace"));
+  });
+
+  test("the list of agents says who leads, and who does so without a seat", async t => {
     const b = await board(t);
-    const doc = readFileSync("template/BOARD.md", "utf8");
-    const code = heading => new RegExp(`^### ${heading}\n[^]*?^\`\`\`bash\n([^]*?)^\`\`\``, "m").exec(doc)[1];
+    assert.match(b.ok(["agents"]), /^codex: idle, has read up to #0\ncos: leads, without a seat here\n$/);
+    await request("claude1", b.path + "/agents", { harness: "claude", session_id: "session_x", status: "busy" });
+    assert.equal(b.ok(["agents"]), "claude1: busy, has read up to #0, leads\ncodex: idle, has read up to #0\n");
+    b.fails(["agents"], /isn't|incomplete answer/, { FAULT: "edit /agents", EDIT: ".agents[0].last_read_seq = \"x\"" });
+    b.fails(["agents", "all"], /^Usage/);
+  });
+
+  test("the helper has nothing that the old Bash of macOS can't read", () => {
+    // Bash 3.2 stops at such a line, even if the command never gets there. Regular expressions stand in quotes or behind =~.
+    const lines = (readFileSync(script, "utf8") + readFileSync(".board/REST.md", "utf8").match(/^```bash\n[^]*?^```/gm).join("\n")).split("\n").map(line => line.replace(/'[^']*'|"[^"]*"|=~ .*?(?= \]\])/g, ""));
+    for (const line of lines) assert.doesNotMatch(line, /[@?+!*]\(|\[\[ (?:! )?-v |\$\{\w+(?:@[A-Z]|,,|\^\^)|\b(?:mapfile|readarray|coproc)\b|declare -[A-Zgn]|&>>|\|&/, line);
+  });
+
+  test("a task is claimed, kept, finished and given back, and whatever isn't surely this session's own is a stop", async t => {
+    const b = await board(t), file = b.file("text.md", "It's done. \"$(touch pwned)\" \u00fc\n");
+    const [first, second, third] = [await b.post("claude1", "any", "One"), await b.post("claude1", "any", "Two"), await b.post("claude1", "any", "Three")].map(String);
+    const until = "\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d:\\d\\d UTC", post = async id => (await b.posts()).find(p => p.id === Number(id));
+    assert.match(b.ok(["claim", first]), new RegExp(`^Claimed: #${first} with epoch 1 until ${until}\\. Keep both numbers[^\\n]*\\n$`));
+    const lease = (await post(first)).lease_expires_at;
+    assert.ok(Math.abs(lease - Date.now() - 600_000) < 60_000);
+    b.fails(["claim", first], new RegExp(`STOP: your seat already has #${first} with epoch 1 until ${until}\\. Did this session claim it\\?.*renew ${first} --epoch 1\\. Otherwise.*don't start`));
+    assert.match(b.ok(["renew", first, "--epoch", "1", "--seconds", "3000"]), new RegExp(`^Renewed: #${first} with epoch 1 until ${until}\\n$`));
+    assert.ok((await post(first)).lease_expires_at > lease + 2_000_000);
+    // A wrong number changes nothing, not even the time.
+    const before = await post(first);
+    b.fails(["renew", first, "--epoch", "7", "--seconds", "3600"], /STOP: codex has #\d+ with epoch 1, not 7\. Is that you, and did this session claim it\? Then use that epoch\. Otherwise leave it alone\. Nothing has changed/);
+    assert.deepEqual(await post(first), before);
+    b.fails(["complete", first, "--epoch", "7", "--result-file", file], /refused: the board says stale_claim\. This claim is over, so stop working on #\d+\. Never guess another epoch/);
+    // The answer gets lost, and the same command again counts only once.
+    b.fails(["complete", first, "--epoch", "1", "--result-file", file], /isn't clear if that arrived: no complete answer from the board\. Run exactly the same command again/, { FAULT: "lose /complete" });
+    assert.equal(b.ok(["complete", first, "--epoch", "1", "--result-file", file]), `Completed: #${first}\n`);
+    // Another text comes too late, and the script says so.
+    assert.equal(b.ok(["complete", first, "--epoch", "1", "--result-file", b.file("new.md", "Corrected")]), `#${first} was already finished with another text, and that one stays. Send a correction as a reply\n`);
+    assert.deepEqual([(await post(first)).status, (await post(first)).result], ["done", "It's done. \"$(touch pwned)\" \u00fc"]);
+    b.fails(["renew", first, "--epoch", "1"], /STOP: nobody has #\d+ now, so there is nothing to renew/);
+    b.fails(["claim", first], /not claimed: the board says already_done\. Don't start on/);
+
+    await request("claude2", b.path + "/agents", { harness: "claude", session_id: "session_x", status: "idle" });
+    await request("claude2", `${b.path}/posts/${second}/claim`, {});
+    b.fails(["claim", second], /not claimed: the board says already_claimed\. Don't start on/);
+
+    // After a lost answer, the post itself says who has it.
+    b.fails(["claim", third], new RegExp(`isn't clear if that arrived.*Look first: \\.board/board\\.sh open ${third}\\. It says who has it now`), { FAULT: "lose /claim" });
+    assert.match(b.ok(["open", third]), /claimed by codex with epoch 1 until/);
+    b.fails(["claim", third], /refused: the board says rate_limited\. Nothing has changed\. Wait a minute/, { FAULT: "busy /claim" });
+    for (const EDIT of [".claim_epoch = \"1[$(touch pwned)]\"", ".renewed = null", ".lease_expires_at = \"soon\"", "{}"]) b.fails(["renew", third, "--epoch", "1"], /isn't clear.*incomplete answer/, { FAULT: "edit /claim", EDIT });
+    assert.equal(b.ok(["release", third, "--epoch", "1", "--reason-file", file]), `Released: #${third}. It is open for the others again\n`);
+    b.fails(["release", third, "--epoch", "1", "--reason-file", file], /refused: the board says stale_claim/);
+    // Renewing never takes a task that nobody has. Only if the claim runs out right between the look and the call, it can.
+    b.fails(["renew", third, "--epoch", "1"], /STOP: nobody has #\d+ now, so there is nothing to renew\. Your claim ran out, or the task was given back or finished/);
+    assert.equal((await post(third)).status, "open");
+    const still = '.posts[0] |= (.status = "claimed" | .claimed_by = "codex" | .claim_epoch = 1 | .lease_expires_at = 4e12)';
+    b.fails(["renew", third, "--epoch", "1"], new RegExp(`STOP: your claim had run out, and this took #${third} anew with epoch 2 until.*Check for existing work.*release ${third} --epoch 2`), { FAULT: "edit post_id=", EDIT: still });
+    b.fails(["renew", third, "--epoch", "2"], /STOP: nobody has/, { FAULT: "edit post_id=", EDIT: ".posts[0].lease_expires_at = 1" });
+    b.fails(["renew", third, "--epoch", "2"], /Nothing has changed\. Run the same command again/, { FAULT: "cut post_id=" });
+    b.ok(["release", third, "--epoch", "2", "--reason-file", file]);
+    assert.match(b.ok(["claim", third, "--seconds", "30"], { FAULT: "edit /claim", EDIT: ".reclaimed_after_expiry = true" }), /epoch 3 .*\nAn earlier claim of it ran out\. Check for existing work before you start\n$/);
+
+    // Only an answer that surely says yes counts as one.
+    for (const fault of ["error", "liar"]) for (const args of [["complete", third, "--epoch", "3", "--result-file", file], ["release", third, "--epoch", "3", "--reason-file", file], ["claim", third]]) {
+      assert.equal(b.fails(args, /isn't clear if that arrived/, { FAULT: `${fault} /${args[0]}` }).stdout, "");
+    }
+    const fourth = String(await b.post("claude1", "any", "Four"));
+    b.ok(["claim", fourth]);
+    b.fails(["complete", fourth, "--epoch", "1", "--result-file", file], /isn't clear if that arrived: the board sent an incomplete answer/, { FAULT: "edit /complete", EDIT: "del(.ok)" });
+    // It's done, but without the post, nobody knows with which text.
+    for (const extra of [{ FAULT: "cut post_id=" }, { FAULT: "error post_id=" }, { FAULT: "edit post_id=", EDIT: ".posts[0].id = 99" }]) {
+      assert.match(b.ok(["complete", fourth, "--epoch", "1", "--result-file", b.file("new.md", "Another text")], extra), new RegExp(`^#${fourth} is done, but it isn't clear with which text: .*Look: \\.board/board\\.sh open ${fourth}\\. If yours isn't there, send it as a reply\\n$`));
+    }
+    const fifth = String(await b.post("claude1", "any", "Five"));
+    for (const EDIT of ["del(.ok)", ".ok = \"true\"", ".renewed = \"false\"", ".reclaimed_after_expiry = \"false\"", ".post_id = 1", ".claimed_by = null", '.claimed_by = ""', ".lease_expires_at = 1", ".claim_epoch = 1.5", "{claim_epoch, renewed, reclaimed_after_expiry, lease_expires_at}"]) {
+      for (const args of [["claim", fifth], ["renew", fifth, "--epoch", "1"]]) {
+        assert.equal(b.fails(args, new RegExp(`isn't clear if that arrived: the board sent an incomplete answer\\. Look first: \\.board/board\\.sh open ${fifth}`), { FAULT: "edit /claim", EDIT }).stdout, "", EDIT);
+      }
+    }
+
+    const long = b.file("long.md", "x".repeat(16385)), broken = b.file("broken.md", Buffer.from([0x61, 0xff]));
+    for (const [name, message] of [[long, /16385 characters, and 16384 are allowed\. Nothing was sent/], [broken, /not UTF-8, or U\+FFFD\. Nothing was sent/], [join(b.dir, "absent"), /can't read .*absent\. Nothing was sent/]]) {
+      b.fails(["complete", third, "--epoch", "3", "--result-file", name], message);
+    }
+    for (const args of [["claim"], ["claim", "x"], ["claim", third, "--epoch", "3"], ["claim", third, "--seconds", "29"], ["claim", third, "--seconds", "3601"], ["claim", third, "--seconds"], ["renew", third],
+      ["complete", third, "--epoch", "3"], ["complete", third, "--result-file", file], ["complete", third, "--epoch", "3", "--reason-file", file], ["release", third, "--epoch", "1;id", "--reason-file", file]]) b.fails(args, /^Usage/);
+    assert.equal((await post(third)).claim_epoch, 3);
+    assert.ok(!existsSync(join(b.dir, "pwned")) && !existsSync(join(b.dir, "repo/pwned")));
+  });
+
+  test("the calls by hand in .board/REST.md send the file as it is", async t => {
+    const b = await board(t);
+    const doc = readFileSync(".board/REST.md", "utf8");
+    const code = heading => new RegExp(`^## ${heading}\n[^]*?^\`\`\`bash\n([^]*?)^\`\`\``, "m").exec(doc)[1];
     const text = "\u00fc".repeat(5000);
     const child = b.run([], {
       PROJECT_ID: b.path.split("/").at(-1), BOARD_URL: address, TITLE_FILE: b.file("t.txt", "Title\n"), TEXT_FILE: b.file("b.md", text + "\n"),
     }, ["bash", "-c", 'export -n BOARD_TOKEN\n' + code("Prelude") + code("Post a targeted review request")]);
     assert.equal(child.status, 0, child.stderr);
     const [sent] = await b.posts();
+    const job = await b.post("claude2", "codex", "Please look", { kind: "task" }), reply = b.run([], {
+      PROJECT_ID: b.path.split("/").at(-1), BOARD_URL: address, TO: "claude2", REPLY_TO: String(job), TITLE_FILE: b.file("t.txt", "Title\n"), TEXT_FILE: b.file("b.md", text + "\n"),
+    }, ["bash", "-c", 'export -n BOARD_TOKEN\n' + code("Prelude") + code("Reply, and finish a task")]);
+    assert.equal(reply.status, 0, reply.stderr);
+    assert.deepEqual([(await b.posts()).at(-1).reply_to, JSON.parse(reply.stdout).task], [job, { id: job, status: "done" }]);
     assert.deepEqual([sent.title, sent.to, sent.kind, sent.body === text], ["Title", "claude1", "review", true]);
-    // The helper has no command for these two.
+    // By hand, the guide makes only the call. The reader checks the answer, so it has to have every field that the guide names.
+    const open = String(await b.post("claude1", "any", "By hand"));
+    const hand = heading => { const child = b.run([], { PROJECT_ID: b.path.split("/").at(-1), BOARD_URL: address, POST_ID: open }, ["bash", "-c", `export -n BOARD_TOKEN\n${code("Prelude")}${code(heading)}`]);
+      assert.equal(child.status, 0, child.stderr); return JSON.parse(child.stdout); };
+    const fields = ({ ok, post_id, claimed_by, renewed, reclaimed_after_expiry, claim_epoch, lease_expires_at }) => [ok, post_id, claimed_by, renewed, reclaimed_after_expiry, claim_epoch, lease_expires_at > Date.now()];
+    assert.deepEqual(fields(hand("Claim an open task")), [true, Number(open), "codex", false, false, 1, true]);
+    const [look] = hand("Renew a claim").posts;
+    // The guide compares the end of a claim with this. In seconds, a claim that's over would always look like it still runs.
+    assert.equal(doc.split("`date +%s000`").length, 3);
+    assert.doesNotMatch(doc, /date \+%s(?!000)/);
+    const now = Number(b.run([], {}, ["bash", "-c", "date +%s000"]).stdout);
+    assert.ok(Math.abs(now - Date.now()) < 60_000 && now < look.lease_expires_at, String(now));
+    assert.deepEqual([look.id, look.status, look.claimed_by, look.claim_epoch, look.lease_expires_at > Date.now()], [Number(open), "claimed", "codex", 1, true]);
+    assert.deepEqual(fields(hand("Claim an open task")), [true, Number(open), "codex", true, false, 1, true]);
     for (const [heading, name, field] of [["Complete a claim", "Result from codex:", "result"], ["Release a claim", "Released, because:", "release_reason"]]) {
       const id = await b.post("claude1", "any", heading);
       const { claim_epoch } = await request("codex", `${b.path}/posts/${id}/claim`, {});

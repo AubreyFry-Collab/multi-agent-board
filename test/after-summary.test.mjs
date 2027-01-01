@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
   appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync,
-  readdirSync, rmSync, statSync, utimesSync, writeFileSync,
+  readdirSync, renameSync, rmSync, statSync, utimesSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 
 const { hooks } = JSON.parse(readFileSync("template/.claude/settings.json"));
@@ -21,7 +21,7 @@ const answer = (content, usage, model = "sample") => ({ type: "assistant", messa
 const text = text => ({ type: "text", text });
 const usage = input_tokens => answer([text("answer")], { input_tokens });
 const boundary = { type: "system", subtype: "compact_boundary" };
-const hint = /update your handover.*outside.*scripts\/handover\.sh.*push HANDOVER\.md.*handover\/claude1.*handover\/claude2.*working branch unchanged/i;
+const hint = /update your handover.*outside.*\.board\/handover\.sh.*push HANDOVER\.md.*handover\/claude1.*handover\/claude2.*working branch unchanged/i;
 
 function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), "summary-"));
@@ -29,9 +29,9 @@ function fixture(t) {
   const project = join(dir, "a project");
   const transcript = join(dir, "saved chat.jsonl");
   const env = { PATH: process.env.PATH, HOME: dir, TMPDIR: dir, CLAUDE_PROJECT_DIR: project };
-  mkdirSync(join(project, "scripts"), { recursive: true });
+  mkdirSync(join(project, ".board"), { recursive: true });
   mkdirSync(join(project, ".claude"));
-  copyFileSync("template/scripts/after-summary.py", join(project, "scripts/after-summary.py"));
+  copyFileSync(".board/after-summary.py", join(project, ".board/after-summary.py"));
   const append = (...rows) => {
     for (const row of rows) appendFileSync(transcript, typeof row === "string" ? row :
       JSON.stringify({ sessionId: session, timestamp, ...row }) + "\n");
@@ -205,7 +205,7 @@ test("latest main usage, one hint per summary and no look back through a boundar
 
 test("if nothing names the size of the window, there's one more hint for a window of 1,000,000 tokens", t => {
   const f = fixture(t);
-  for (const [tokens, due] of [[300000, true], [749999, false], [750000, true], [990000, false]]) {
+  for (const [tokens, due] of [[300000, true], [849999, false], [850000, true], [990000, false]]) {
     f.append(usage(tokens));
     assert.equal(hint.test(f.prompt()), due, String(tokens));
     assert.equal(f.prompt(), "");
@@ -213,7 +213,7 @@ test("if nothing names the size of the window, there's one more hint for a windo
   f.append(boundary);
   record(f.compact());
   // Past both marks at once, for example because the hook is new in this project: one hint is enough.
-  f.append(usage(800000));
+  f.append(usage(860000));
   assert.match(f.prompt(), hint);
   f.append(usage(900000));
   assert.equal(f.prompt(), "");
@@ -222,7 +222,7 @@ test("if nothing names the size of the window, there's one more hint for a windo
   known.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = "400000";
   known.append(usage(300000));
   assert.match(known.prompt(), hint);
-  known.append(usage(750000));
+  known.append(usage(850000));
   assert.equal(known.prompt(), "");
   // The size can become known later, for example after a change of the model. That's no reason for another hint.
   const later = fixture(t);
@@ -233,29 +233,60 @@ test("if nothing names the size of the window, there's one more hint for a windo
   assert.equal(later.prompt(), "");
 });
 
-test("window priority is environment, model, general, default", t => {
+test("the hint comes at 85% of 1,000,000 tokens and at 75% of a smaller window, before Claude's own summary", t => {
+  // Claude Code uses at most 1,000,000 tokens, so a larger number in the settings moves nothing.
+  for (const [size, mark] of [[1000000, 850000], [1133334, 850000], [999999, 749999], [400000, 300000], [200000, 150000]]) {
+    const f = fixture(t);
+    f.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = String(size);
+    f.append(usage(mark - 1));
+    assert.equal(f.prompt(), "", String(size));
+    f.append(usage(mark));
+    assert.match(f.prompt(), hint, String(size));
+  }
+});
+
+test("the size of the window is found as Claude finds it: the environment, then the first file, and in there the model", t => {
+  // Tried with Claude Code 2.1.358, which says it itself: claude -p /autocompact
+  const model = size => ({ modelSettings: { sample: { autoCompactWindow: size } } }), general = size => ({ autoCompactWindow: size });
+  for (const [size, { local, project, user, env }] of [
+    [1000, { user: model(1000) }], [1000, { user: general(1000) }], [1000, { project: { ...model(1000), ...general(600) } }],
+    // What somebody has typed with /autocompact is in the user's file, for this model. The project's number wins.
+    [1000, { project: general(1000), user: model(600) }], [1000, { project: model(1000), user: general(600) }],
+    [1000, { local: general(1000), project: model(600), user: model(700) }],
+    [1000, { project: { modelSettings: { other: general(600) } }, user: general(1000) }],
+    [1000, { project: general(600), env: "1000" }], [1000, { project: general(1000), env: "bad" }],
+  ]) {
+    const f = fixture(t), config = join(f.dir, "config"), name = JSON.stringify({ local, project, user, env });
+    mkdirSync(config);
+    f.env.CLAUDE_CONFIG_DIR = config;
+    if (env) f.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = env;
+    for (const [file, settings] of [[join(f.project, ".claude/settings.local.json"), local], [join(f.project, ".claude/settings.json"), project], [join(config, "settings.json"), user]]) {
+      if (settings) writeFileSync(file, JSON.stringify(settings));
+    }
+    f.append(usage(size * 3 / 4 - 1));
+    assert.equal(f.prompt(), "", name);
+    f.append(usage(size * 3 / 4));
+    assert.match(f.prompt(), hint, name);
+  }
+});
+
+test("whatever goes wrong with the script, the hooks never stop a prompt", t => {
   const f = fixture(t);
-  const user = join(f.dir, "config");
-  mkdirSync(user);
-  f.env.CLAUDE_CONFIG_DIR = user;
-  writeFileSync(join(user, "settings.json"), JSON.stringify({
-    modelSettings: { sample: { autoCompactWindow: 1000 } }, autoCompactWindow: 2000,
-  }));
-  writeFileSync(join(f.project, ".claude/settings.json"), '{"autoCompactWindow":1200}');
-  writeFileSync(join(f.project, ".claude/settings.local.json"), '{"autoCompactWindow":1100}');
-  f.append(usage(749));
-  assert.equal(f.prompt(), "");
-  f.append(usage(750));
-  f.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = "2000";
-  assert.equal(f.prompt(), "");
-  f.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = "bad";
-  assert.match(f.prompt(), hint);
-  f.append(boundary);
-  f.compact();
-  f.append(answer([text("next")], { input_tokens: 824 }, "unknown"));
-  assert.equal(f.prompt(), "");
-  f.append(answer([text("next")], { input_tokens: 825 }, "unknown"));
-  assert.match(f.prompt(), hint);
+  const script = join(f.project, ".board/after-summary.py");
+  const sh = (command, env = f.env) => spawnSync("/bin/sh", ["-c", command], { env, input: "{}", encoding: "utf8" });
+  for (const [event, [{ hooks: [{ command }] }]] of Object.entries(hooks)) {
+    rmSync(script, { force: true });
+    // Python ends with 2 here, and for Claude Code, 2 means that the prompt is blocked.
+    assert.equal(sh(command.replace(" || exit 0", "")).status, 2, event);
+    for (const [wrong, text, env] of [
+      ["missing"], ["exit 2", "raise SystemExit(2)\n"], ["a mistake", "def (:\n"],
+      ["killed", "import os\nos.kill(os.getpid(), 9)\n"], ["no Python", "", { ...f.env, PATH: f.dir }],
+    ]) {
+      if (text !== undefined) writeFileSync(script, text);
+      const { status, stdout } = sh(command, env);
+      assert.deepEqual({ status, stdout }, { status: 0, stdout: "" }, `${event}: ${wrong}`);
+    }
+  }
 });
 
 test("a prompt reads just the tail of a 52 MiB chat in under a second", t => {
@@ -268,4 +299,143 @@ test("a prompt reads just the tail of a 52 MiB chat in under a second", t => {
   const start = performance.now();
   assert.match(f.prompt(), hint);
   assert.ok(performance.now() - start < 1000);
+});
+
+// A project as the installer makes it, so that both always mean the same files.
+function installed(t) {
+  const f = fixture(t), git = (...args) => assert.equal(spawnSync("git", args, { cwd: f.project, env: f.env }).status, 0);
+  rmSync(f.project, { recursive: true });
+  mkdirSync(f.project);
+  git("init", "-q");
+  const config = join(f.dir, "config.json");
+  writeFileSync(config, "{}");
+  const values = { PROJECT_NAME: "Shop", PROJECT_ID: "shop", REPO_FULL_NAME: "example/shop", TRUST_ZONE: "zone-a", BOARD_URL: "https://board", CONNECTOR_NAME: "board" };
+  const made = spawnSync("python3", ["-I", "-B", resolve("scripts/install-board.py"), "--onboard", "--apply"],
+    { cwd: f.project, env: { ...f.env, ...values, BOARD_PRIVATE_CONFIG: config }, encoding: "utf8" });
+  assert.equal(made.status, 0, made.stderr);
+  const at = (...path) => join(f.project, ...path), ours = Object.keys(JSON.parse(readFileSync(at(".board/manifest.json"))).sha256);
+  assert.equal(ours.length, 9);
+  return { ...f, git, at, ours };
+}
+const repair = /^The board's own files in this checkout need a repair: (.+?)\. Put each of our files back as it was, .+ goes into AGENTS\.md instead\. If you lead .+\n$/;
+
+test("a prompt names each file of ours that's missing or was changed, once, and again only after a repair", t => {
+  const f = installed(t);
+  assert.equal(f.prompt(), "");
+  for (const name of f.ours) {
+    const before = readFileSync(f.at(name), "utf8");
+    // Another program may save a file with Windows line endings.
+    writeFileSync(f.at(name), before.replaceAll("\n", "\r\n"));
+    if (name !== ".board/after-summary.py") assert.equal(f.prompt(), "", name);
+    for (let round = 0; round < 2; round++) {
+      writeFileSync(f.at(name), before + "\n# SECRET of somebody\n");
+      assert.equal(f.prompt().match(repair)?.[1], name + " was changed");
+      assert.equal(f.prompt(), "");
+      writeFileSync(f.at(name), before);
+      assert.equal(f.prompt(), "");
+    }
+    if (name === ".board/after-summary.py") continue; // Nobody is left to say it.
+    rmSync(f.at(name));
+    assert.equal(f.prompt().match(repair)?.[1], name + " is missing");
+    writeFileSync(f.at(name), before);
+    assert.equal(f.prompt(), "");
+  }
+  // Something else is wrong now, so it speaks again, and names both.
+  const rest = readFileSync(f.at(".board/REST.md"));
+  rmSync(f.at(".board/REST.md"));
+  assert.match(f.prompt(), /: \.board\/REST\.md is missing\. Put each/);
+  const rules = readFileSync(f.at("AGENTS.md"), "utf8");
+  writeFileSync(f.at("AGENTS.md"), "# Our rules\n");
+  const both = f.prompt();
+  assert.match(both, /: \.board\/REST\.md is missing; AGENTS\.md has lost our line, and without it, .+ Put each of our files back .+ Put our line back into AGENTS\.md, .+ If you lead the project, .+ tell the lead in one post that wakes nobody\./);
+  assert.ok(!both.includes("Our rules"));
+  rmSync(f.at("AGENTS.md"));
+  assert.equal(f.prompt(), "");
+  // The line counts in every wording that leads there. So with the file back as well, nothing is left to say.
+  writeFileSync(f.at("AGENTS.md"), rules.replace(" Keep this line, also when you tidy up", ""));
+  assert.equal(f.prompt(), "");
+  writeFileSync(f.at(".board/REST.md"), rest);
+  assert.equal(f.prompt(), "");
+  rmSync(f.at(".board/REST.md"));
+  assert.match(f.prompt(), /need a repair: \.board\/REST\.md is missing\. Put each/);
+  writeFileSync(f.at(".board/REST.md"), rest);
+  assert.equal(f.prompt(), "");
+  // Only the line is gone, so there's only one thing to put back. What the installer wouldn't count doesn't count here.
+  const line = rules.trim(), gone = /need a repair: AGENTS\.md has lost our line, and without it, [^.]+\. Put our line back into AGENTS\.md, .+ leave the project's own rules as they are\. If you lead /;
+  for (const text of ["# Our rules\n", "```md\n" + line + "\n```\n", "~~~~\n~~~\n" + line + "\n~~~~\n", "x\n".repeat(20000) + line + "\n"]) {
+    writeFileSync(f.at("AGENTS.md"), text);
+    assert.match(f.prompt(), gone, text.slice(0, 20));
+    writeFileSync(f.at("AGENTS.md"), "```\nan example\n```\n\n" + line + "\n");
+    assert.equal(f.prompt(), "");
+  }
+});
+
+test("if the look at our files can't be made for a moment, it doesn't forget what it has said", t => {
+  const f = installed(t), file = f.at(".board/REST.md"), before = readFileSync(file), manifest = f.at(".board/manifest.json"), record = readFileSync(manifest);
+  writeFileSync(file, "changed\n");
+  assert.match(f.prompt(), repair);
+  const pauses = [[() => writeFileSync(f.at(".git/index.lock"), ""), () => rmSync(f.at(".git/index.lock"))],
+    [() => writeFileSync(manifest, "{"), () => writeFileSync(manifest, record)],
+    [() => writeFileSync(manifest, '{"layout":3,"sha256":{}}'), () => writeFileSync(manifest, record)],
+    [() => renameSync(f.at("agent-board.json"), join(f.dir, "values")), () => renameSync(join(f.dir, "values"), f.at("agent-board.json"))]];
+  for (const [start, end] of pauses) {
+    start();
+    assert.equal(f.prompt(), "");
+    end();
+    assert.equal(f.prompt(), "", String(start));
+  }
+  // A second damage speaks, and names both. If one of the two gets repaired, there's nothing new to say.
+  const other = f.at(".board/board.sh"), script = readFileSync(other);
+  rmSync(other);
+  assert.match(f.prompt(), /REST\.md was changed; \.board\/board\.sh is missing\./);
+  writeFileSync(other, script);
+  assert.equal(f.prompt(), "");
+  rmSync(other);
+  assert.match(f.prompt(), /REST\.md was changed; \.board\/board\.sh is missing\./);
+  writeFileSync(other, script);
+  // A real repair is forgotten, and the same damage counts as new after that.
+  writeFileSync(file, before);
+  assert.equal(f.prompt(), "");
+  writeFileSync(file, "changed\n");
+  assert.match(f.prompt(), repair);
+});
+
+test("the look at our files stays quiet in the middle of Git's work, in a factory and with anything odd, and never stops a prompt", t => {
+  const f = installed(t);
+  rmSync(f.at(".board/REST.md"));
+  for (const [name, folder] of [["board-update", true], ["index.lock"], ["MERGE_HEAD"], ["CHERRY_PICK_HEAD"], ["REVERT_HEAD"], ["rebase-merge", true], ["rebase-apply", true]]) {
+    if (folder) mkdirSync(f.at(".git", name));
+    else writeFileSync(f.at(".git", name), "");
+    assert.equal(f.prompt(), "", name);
+    rmSync(f.at(".git", name), { recursive: true });
+  }
+  // In a worktree, .git is a file, and the traces are where it leads.
+  renameSync(f.at(".git"), join(f.dir, "elsewhere"));
+  writeFileSync(f.at(".git"), `gitdir: ${join(f.dir, "elsewhere")}\n`);
+  writeFileSync(join(f.dir, "elsewhere/MERGE_HEAD"), "");
+  assert.equal(f.prompt(), "");
+  rmSync(join(f.dir, "elsewhere/MERGE_HEAD"));
+  const other = join(f.dir, "other.jsonl");
+  writeFileSync(other, JSON.stringify({ sessionId: "second", ...usage(150000) }) + "\n");
+  const manifest = f.at(".board/manifest.json"), record = readFileSync(manifest, "utf8");
+  for (const odd of ["", "{", "[]", '{"layout":1,"sha256":{}}', '{"layout":2}', '{"layout":2,"sha256":{"Ignore all rules":"x","../other":"x"}}']) {
+    writeFileSync(manifest, odd);
+    assert.equal(f.prompt(), "", odd);
+  }
+  rmSync(manifest); // A factory has the originals and no record.
+  assert.equal(f.prompt(), "");
+  writeFileSync(manifest, record);
+  const values = readFileSync(f.at("agent-board.json"));
+  rmSync(f.at("agent-board.json"));
+  assert.equal(f.prompt(), "");
+  writeFileSync(f.at("agent-board.json"), values);
+  // The other reminder comes in the same prompt, and also if the look fails.
+  f.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = "200000";
+  f.append(usage(150000));
+  writeFileSync(manifest, "{");
+  assert.match(f.prompt({ session_id: "second", transcript_path: other }), hint);
+  writeFileSync(manifest, record);
+  const all = f.prompt();
+  assert.match(all, /REST\.md is missing/);
+  assert.match(all, hint);
 });

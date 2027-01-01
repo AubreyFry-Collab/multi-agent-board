@@ -12,7 +12,11 @@ export class ProjectRegistry extends Registry {
   swallowed = 0;
   held = null;
   old = false;
+  // The version before 1.9.0 drops what it doesn't know of a report, and tells the board nothing about it.
+  plain = false;
+  beforeVersions(on) { this.plain = on; }
   report(...args) {
+    if (this.plain) delete args[2].version;
     if (this.lost > 0) {
       this.lost--;
       throw new Error("private detail");
@@ -52,7 +56,7 @@ export class ProjectRegistry extends Registry {
   // With ask, the next poll has to ask every board, as if nothing was kept. The Worker itself never does that.
   asking = false;
   activeBoards() {
-    const boards = super.activeBoards();
+    const boards = super.activeBoards().map(({ version, ...board }) => this.plain ? board : { ...board, version });
     return this.asking ? boards.map(board => ({ ...board, wakes: null })) : boards;
   }
   poll(ask = false) {
@@ -119,6 +123,22 @@ export class ProjectBoard extends Board {
   archiveSlowly() { this.slow = true; }
   isArchiving() { return !!this.finish; }
   finishArchive() { this.finish(); }
+
+  // The version before guests: it has no door with their name, and shows a bot with a seat everything.
+  beforeGuests(on) { this.noGuests = on; }
+  guest(...args) {
+    if (this.noGuests) throw new TypeError('The RPC receiver does not implement the method "guest".');
+    return super.guest(...args);
+  }
+  bot(name, call, args) { return this.noGuests && this.registered(name) ? this[call](...args) : super.bot(name, call, args); }
+
+  // The version before 1.9.0 doesn't say who it is, and isn't interested in who wrote the last report.
+  beforeVersions(on) { this.plain = on; }
+  overview() {
+    const { version, ...overview } = super.overview();
+    return this.plain ? overview : { version, ...overview };
+  }
+  checkReport(reported) { super.checkReport(this.plain ? { ...reported, version: undefined } : reported); }
 
   truth() { return this.wakes(); }
   exec(text) { this.ctx.storage.sql.exec(text); }

@@ -5,7 +5,7 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { AGENT_IDS, validProject, validZone } from "../src/rules.mjs";
+import { AGENT_IDS, isBot, validProject, validZone } from "../src/rules.mjs";
 import { retryDelayMs } from "./retry-after.mjs";
 import {
   canRetryCodex, pollBoard, pollStateFile, prepareCursorWake, prepareWake, validateConfig, webhook,
@@ -34,12 +34,17 @@ const configCodes = new Set([
 ]);
 const exitStatus = error => configCodes.has(error?.message) ? EXIT_CONFIG : 1;
 const agentIds = new Set(AGENT_IDS);
+const validSeatName = name => typeof name === "string" && /^[a-z0-9]+$/.test(name)
+  && !["any", "all", "operator", "admin"].includes(name);
+// Only these routes have a delivery method in wake.mjs, and bots, each with its own address. Adding a board seat alone
+// can't give it one.
+const harnesses = new Map([["claude1", "claude"], ["claude2", "claude"], ["codex", "codex"], ["cursor", "cursor"], ["cos", "cos"]]);
 const codes = new Set([
   ...configCodes, "lock_unavailable", "invalid_state", "unsafe_endpoint",
   "board_read_failed", "board_unreachable", "board_poll_failed", "invalid_response", "invalid_wake",
   "wake_failed", "webhook_failed", "poll_failure_limit",
   "cursor_id_mismatch", "cursor_auth_blocked", "cursor_pin_terminal", "session_id_changed",
-  "wake_budget_held", "wake_spaced", "poller_inactive", "codex_login_rejected", "unknown_error",
+  "wake_budget_held", "wake_spaced", "poller_inactive", "codex_login_rejected", "unknown_seat", "unknown_harness", "unknown_error",
 ]);
 
 // Never serialize a caught exception, URL, CLI transcript or response body.
@@ -49,8 +54,9 @@ function failure(error, fallback = "unknown_error") {
 }
 
 export function logEvent(event, agent, attempt, { code, status, project_id } = {}) {
+  const skippedSeat = event === "wake_skipped" && code === "unknown_seat" && validSeatName(agent);
   console.log(JSON.stringify({
-    time: new Date().toISOString(), event, agent: agentIds.has(agent) ? agent : undefined,
+    time: new Date().toISOString(), event, agent: agentIds.has(agent) || isBot(agent) || skippedSeat ? agent : undefined,
     attempt: Number.isSafeInteger(attempt) ? attempt : undefined,
     code: code && (codes.has(code) ? code : "unknown_error"),
     status: Number.isInteger(status) && status >= 100 && status < 600 ? status : undefined,
@@ -184,13 +190,27 @@ export function pendingWakes({ targeted, open_grab_offers, escalations, failed_p
     || !failed_projects.every(validProject)) throw new Error("invalid_response");
   const grouped = new Map();
   const active = new Map();
+  const unsupported = new Map();
+  const skipped = new Set();
   for (const target of [...targeted, ...open_grab_offers, ...escalations]) {
-    const { project_id, agent_id, max_post_seq, kind } = target ?? {};
-    if (!agentIds.has(agent_id) || !validProject(project_id)
+    const { project_id, agent_id, max_post_seq, kind, harness } = target ?? {};
+    if (!validSeatName(agent_id)
+      || (harness !== undefined && (typeof harness !== "string" || !harness.trim()))
+      || !validProject(project_id)
       || !Number.isSafeInteger(max_post_seq) || max_post_seq < 1
       || (target.last_read_seq !== undefined && (!Number.isSafeInteger(target.last_read_seq) || target.last_read_seq < 0))
       || !["targeted", "open_grab_offer", "escalation"].includes(kind)) {
       throw new Error("invalid_wake");
+    }
+    // Old feeds can omit the harness. Never send a new one to an old CLI based just on the seat name.
+    const expected = harnesses.get(agent_id) ?? (isBot(agent_id) ? "bot" : undefined);
+    if (!expected || (harness !== undefined && harness !== expected)) {
+      skipped.add(key(target));
+      const id = `${project_id}:${agent_id}:unsupported`;
+      if (!unsupported.has(id) || unsupported.get(id).target.max_post_seq < max_post_seq) {
+        unsupported.set(id, { target, code: expected ? "unknown_harness" : "unknown_seat" });
+      }
+      continue;
     }
     if (active.has(key(target))) continue;
     active.set(key(target), target);
@@ -199,7 +219,7 @@ export function pendingWakes({ targeted, open_grab_offers, escalations, failed_p
   }
   const groups = [...grouped.values()];
   for (const group of groups) group.sort((a, b) => b.max_post_seq - a.max_post_seq);
-  return { active, groups, failed: new Set(failed_projects) };
+  return { active, groups, failed: new Set(failed_projects), unsupported, skipped };
 }
 
 export function createPoller({
@@ -225,12 +245,14 @@ export function createPoller({
     backoff = { count: count + 1, until: Math.max(until, backoff?.until ?? 0) };
   }
 
-  function prune({ active, failed }) {
+  function prune({ active, failed, unsupported, skipped }) {
     let changed = false;
     const warnings = new Map();
     for (const id of Object.keys(state)) {
       // A partial poll says nothing about receipts on the missing boards.
       if (!isWakeKey(id) || failed.has(id.split(":")[0])) continue;
+      // Skipping a wake says nothing about its receipt. Keep the old attempt budget as well.
+      if (unsupported.has(id) || (skipped.has(id) && !active.has(id))) continue;
       const target = active.get(id);
       // State written before covered_seq existed: if the recipient has read anything,
       // the unavailable tuple's covered posts may already be acknowledged, so reset it;
@@ -276,13 +298,20 @@ export function createPoller({
         // A session is a destination, not proof of delivery. Keep the tuple's
         // deadlines and spend, even when a heartbeat changes the destination.
         if (entry.session_id != null && !entry.done && ["claude1", "claude2", "codex"].includes(target.agent_id)) {
-          warnings.set(pair(target), target);
+          warnings.set(pair(target), { target, code: "session_id_changed" });
         }
         if (target.agent_id === "codex") entry.check = false; // The ambiguous resume belonged to the old thread.
         entry.session_id = session;
         delete entry.cursorMismatch;
         changed = true;
       }
+    }
+    for (const [id, warning] of unsupported) {
+      if (state[id]) continue;
+      // Like other one-shot alerts, record it before sending. Prune it when the seat clears.
+      state[id] = { code: warning.code };
+      changed = true;
+      warnings.set(id, warning);
     }
     if (changed && !dryRun) save();
     return dryRun ? [] : [...warnings.values()];
@@ -298,8 +327,12 @@ export function createPoller({
     }
   }
 
-  function sessionChanged(target) {
+  function warn({ target, code }) {
     const { agent_id, project_id } = target;
+    if (code !== "session_id_changed") {
+      log("wake_skipped", agent_id, undefined, { code, project_id });
+      return notify(target, "undeliverable", undefined, code);
+    }
     const { attempts } = state[key(target)];
     log("session_id_changed", agent_id, attempts, { code: "session_id_changed", project_id });
     return notify(target, "session_id_changed", attempts);
@@ -639,7 +672,7 @@ export function createPoller({
       reading = false;
     }
     // Notification failures and latency must never gate a changed CLI session.
-    const results = await Promise.allSettled([...warnings.map(sessionChanged), ...pending.groups.map(dispatch)]);
+    const results = await Promise.allSettled([...warnings.map(warn), ...pending.groups.map(dispatch)]);
     const rejected = results.find(r => r.status === "rejected");
     if (rejected) throw rejected.reason;
     // A slow wake must not clear a newer wait, including one from /agents.

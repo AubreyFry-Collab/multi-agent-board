@@ -11,7 +11,7 @@ import {
   BACKOFF_MS, BUDGET_HOLD_ALERT_MS, CODEX_ACTIVE_ALERT_MS, CODEX_ACTIVE_RETRY, CODEX_BUSY_STALE_MS, CURSOR_BUSY_STALE_MS,
   EXIT_CONFIG, MAX_ATTEMPTS, createPoller, logEvent, openState, pendingWakes,
 } from "../scripts/poller.mjs";
-import { execute, FIXED_WAKE, validateConfig, wake } from "../scripts/wake.mjs";
+import { BOT_WAKE, execute, FIXED_WAKE, GUEST_WAKE, validateConfig, wake } from "../scripts/wake.mjs";
 import { validCursorAgentId, validSession } from "../src/sessions.mjs";
 
 const env = {
@@ -95,6 +95,63 @@ test("CoS and Cursor (default or explicit webhook rollback) receive signed hando
       kind: agent_id === "cursor" ? "cursor_wake" : "escalation",
       agent_id, project_id: "sample", max_post_seq: 10, prompt: FIXED_WAKE,
     });
+  }
+});
+
+const bot = { ...target, agent_id: "eng", harness: "bot", session_id: null };
+const botEnv = { ...env, BOT_ENG_WEBHOOK_URL: `https://${randomUUID()}.invalid/eng`, BOT_ENG_WEBHOOK_SECRET: randomUUID() };
+
+test("a bot is woken at its own address with its own secret, and the wake names the zone", async () => {
+  for (const kind of ["targeted", "open_grab_offer"]) {
+    const calls = [];
+    const fetchImpl = async (...args) => { calls.push(args); return new Response(null, { status: 204 }); };
+    assert.equal(await wake({ ...bot, kind }, { env: botEnv, fetchImpl }), "sent");
+    const [[url, { headers, body, redirect }]] = calls;
+    assert.deepEqual([calls.length, url.href, redirect], [1, botEnv.BOT_ENG_WEBHOOK_URL, "error"]);
+    assert.deepEqual(JSON.parse(body), { kind, zone: "zone-b", project_id: "sample", agent_id: "eng", max_post_seq: 10, prompt: BOT_WAKE });
+    const sign = secret => "sha256=" + createHmac("sha256", secret).update(headers["X-Board-Timestamp"] + "." + body).digest("hex");
+    assert.equal(headers["X-Board-Signature"], sign(botEnv.BOT_ENG_WEBHOOK_SECRET));
+    assert.notEqual(headers["X-Board-Signature"], sign(env.COS_WEBHOOK_SECRET));
+    assert.ok(!JSON.stringify(calls).includes(untrusted));
+  }
+  // A guest has only two tools, so its text names nothing else.
+  let sent;
+  const guest = { ...env, BOT_GUESTMKT_WEBHOOK_URL: botEnv.BOT_ENG_WEBHOOK_URL, BOT_GUESTMKT_WEBHOOK_SECRET: randomUUID() };
+  assert.equal(await wake({ ...bot, agent_id: "guestmkt" }, { env: guest, fetchImpl: async (_, { body }) => { sent = JSON.parse(body); return new Response(null, { status: 204 }); } }), "sent");
+  assert.deepEqual(sent, { kind: bot.kind, zone: "zone-b", project_id: "sample", agent_id: "guestmkt", max_post_seq: 10, prompt: GUEST_WAKE });
+  // Otherwise, a bot without its key would find somebody else's connector.
+  for (const text of [BOT_WAKE, GUEST_WAKE]) assert.match(text, /^Use only your own (access|connector) to the board.*If that fails, stop and tell the operator in your chat\./);
+  // One text for all projects: some have moved to .board/ and some haven't.
+  assert.match(BOT_WAKE, /^Use only your own access to the board: the helper board\.sh, in \.board\/ or scripts\/, with your own key, or the connector that signs in with your name\./);
+  assert.ok(BOT_WAKE.endsWith("Never use another agent's key or connector instead, also not to read. " + FIXED_WAKE));
+  assert.doesNotMatch(GUEST_WAKE, /offer|claim|BOARD\.md|REST|heartbeat|board_(?!read|post)/);
+  // Without an address of its own, nothing goes to anybody else's.
+  for (const missing of ["BOT_ENG_WEBHOOK_URL", "BOT_ENG_WEBHOOK_SECRET"]) {
+    assert.equal(await wake(bot, { env: { ...botEnv, [missing]: undefined }, fetchImpl: () => assert.fail() }), "unavailable");
+  }
+  await assert.rejects(wake(bot, { env: { ...botEnv, BOT_ENG_WEBHOOK_URL: "http://board.invalid" }, fetchImpl: () => assert.fail() }), /unsafe_endpoint/);
+});
+
+test("a bot that can't be reached holds up nobody, and CoS hears about it once", async () => {
+  for (const [config, tries] of [[env, 0], [{ ...botEnv, BOT_ENG_WEBHOOK_SECRET: undefined }, 0], [botEnv, 3]]) {
+    let time = 0;
+    const sent = [], alerts = [], logs = [], woken = [];
+    const { tick } = createPoller({
+      env: config, state: {}, now: () => time, log: (event, agent) => logs.push([event, agent]),
+      async run(command) { woken.push(command); return { code: 0 }; },
+      async fetchImpl(url, options) {
+        if (url.pathname === "/api/poll") return Response.json(feed(bot, { ...target, harness: "claude" }));
+        if (url.href === env.COS_WEBHOOK_URL) { alerts.push(JSON.parse(options.body)); return new Response(null, { status: 204 }); }
+        assert.equal(url.href, botEnv.BOT_ENG_WEBHOOK_URL);
+        sent.push(time);
+        return new Response(null, { status: 500 });
+      },
+    });
+    for (; time < 10 * 60_000; time += 15_000) await tick();
+    assert.equal(sent.length, tries);
+    assert.deepEqual(alerts.map(a => [a.kind, a.agent_id, a.project_id, a.prompt]), [["undeliverable", "eng", "sample", undefined]]);
+    assert.ok(woken.length > 0, "claude1 is woken as usual");
+    assert.ok(logs.some(([, agent]) => agent === "eng"));
   }
 });
 
@@ -623,9 +680,11 @@ test("ambiguous gRPC result requires a fresh pending wake and an idle unread mat
 test("JSON logs preserve the codes for blocked Cursor pins and routine wake spacing", t => {
   const codes = ["cursor_pin_terminal", "cursor_auth_blocked", "wake_spaced", "codex_login_rejected"];
   const logged = [];
-  t.mock.method(console, "log", line => logged.push(JSON.parse(line).code));
+  t.mock.method(console, "log", line => logged.push(JSON.parse(line)));
   for (const code of codes) logEvent("wake_skipped", "cursor", undefined, { code });
-  assert.deepEqual(logged, codes);
+  assert.deepEqual(logged.splice(0).map(log => log.code), codes);
+  logEvent("unavailable", "eng");
+  assert.equal(logged[0].agent, "eng");
 });
 
 test("coalescing, dry-run and allowlisted JSON logs exclude secrets, addresses and transcripts", async t => {
@@ -674,6 +733,82 @@ function simulation(current, { code = 0, config = env, state = {}, status = 204,
   sim.at = async time => { sim.time = time; await tick(); };
   return sim;
 }
+
+test("the skip log identifies a new seat even if the alert fails", async t => {
+  const logs = [];
+  t.mock.method(console, "log", line => logs.push(JSON.parse(line)));
+  const data = feed({ ...target, agent_id: "claude3", harness: "bot" });
+  await createPoller({ env, fetchImpl: async url => url.pathname === "/api/poll"
+    ? Response.json(data) : new Response(null, { status: 503 }) }).tick();
+  assert.deepEqual(logs.map(log => log.event), ["wake_skipped", "alert_failed"]);
+  assert.equal(logs[0].agent, "claude3");
+  assert.equal(logs[0].code, "unknown_seat");
+  for (const name of [untrusted, "admin", "bad-name"]) {
+    logEvent("wake_skipped", name, undefined, { code: "unknown_seat" });
+    assert.equal(logs.at(-1).agent, undefined);
+  }
+  assert.ok(!JSON.stringify(logs).includes(untrusted));
+});
+
+test("a new seat or harness skips only that wake and alerts once per project and seat", async () => {
+  const bot = { ...target, agent_id: "claude3", harness: "bot" };
+  const other = { ...codex, harness: "new.v2" };
+  const offer = { ...bot, kind: "open_grab_offer", rotation: 2, max_post_seq: 12 };
+  const data = { ...feed(bot, other, { ...target, harness: "claude" }), open_grab_offers: [offer] };
+  let saved;
+  const sim = simulation(data, { save: () => { saved = structuredClone(sim.state); } });
+  await sim.at(0);
+  assert.deepEqual(sim.calls.map(call => call.command), ["claude"]);
+  assert.deepEqual(sim.alerts, [
+    { kind: "undeliverable", project_id: "sample", agent_id: "claude3", max_post_seq: 12, code: "unknown_seat" },
+    { kind: "undeliverable", project_id: "sample", agent_id: "codex", max_post_seq: 10, code: "unknown_harness" },
+  ]);
+  assert.ok(!JSON.stringify(saved).includes(untrusted));
+  assert.ok(!JSON.stringify(saved).includes(other.harness));
+  await sim.at(15_000);
+  assert.equal(sim.alerts.length, 2);
+  const next = simulation({ ...feed(), failed_projects: ["sample"] }, { state: saved });
+  await next.at(30_000);
+  next.current = feed({ ...bot, max_post_seq: 20 }, other, { ...bot, project_id: "second" });
+  await next.at(45_000);
+  assert.deepEqual(next.alerts.map(a => a.project_id), ["second"]);
+  next.current = feed({ ...codex, harness: "codex" });
+  await next.at(60_000);
+  assert.deepEqual(next.calls.map(call => call.command), ["codex"]);
+  next.current = feed(bot);
+  await next.at(75_000);
+  assert.deepEqual(next.alerts.map(a => a.project_id), ["second", "sample"]);
+});
+
+test("an unsupported harness preserves the retry budget and a failed alert is not repeated", async () => {
+  const sim = simulation(feed(target), { code: 1, status: 503 });
+  await sim.at(0);
+  const entry = structuredClone(sim.state["sample:claude1:targeted"]);
+  sim.current = feed({ ...target, harness: "bot" });
+  await sim.at(15_000);
+  await sim.at(30_000);
+  assert.equal(sim.alerts.length, 1);
+  assert.equal(sim.logs.filter(log => log.event === "alert_failed").length, 1);
+  assert.deepEqual(sim.state["sample:claude1:targeted"], entry);
+  sim.current = feed(target);
+  await sim.at(45_000);
+  assert.equal(sim.state["sample:claude1:targeted"].attempts, 2);
+});
+
+test("a new seat never hides a broken feed or sends a dry-run notification", async () => {
+  const bot = { ...target, agent_id: "claude3", harness: "bot" };
+  for (const bad of [{ agent_id: null }, { agent_id: "" }, { agent_id: "bad seat" }, { harness: 4 },
+    { harness: "" }, { last_read_seq: -1 }, { max_post_seq: 0 }, { project_id: "?" }, { kind: "other" }]) {
+    const sim = simulation(feed(target, bot, { ...bot, ...bad }));
+    await assert.rejects(sim.at(0), /invalid_wake/);
+    assert.deepEqual([sim.calls, sim.alerts, sim.state], [[], [], {}]);
+  }
+  const calls = [];
+  const poller = createPoller({ env, dryRun: true, log: silent, save: () => calls.push("save"),
+    fetchImpl: async url => { calls.push(url.pathname); return Response.json(feed(bot)); } });
+  assert.equal(await poller.tick(), true);
+  assert.deepEqual(calls, ["/api/poll"]);
+});
 
 test("unavailable spends nothing and session changes preserve spent budgets, deadlines and delivered offers", async () => {
   const unavailable = { ...target, session_id: null };
@@ -1501,8 +1636,8 @@ test("all named Workers and both systemd templates bind the zone and isolate cre
   assert.match(health, /^ExecStart=.*scripts\/poller\.mjs --health$/m);
   assert.ok(health.includes("POLLER_UNIT=agent-board-poller@%i.service"));
   assert.match(health, /^ProtectSystem=strict$/m);
-  assert.doesNotMatch(health, /CURSOR_API_KEY|-cursor\.env/);
-  assert.match(unit("poller@.service"), /^EnvironmentFile=-\/etc\/agent-board\/%i-cursor\.env$/m);
+  assert.doesNotMatch(health, /CURSOR_API_KEY|-(cursor|bots)\.env/);
+  for (const file of ["cursor", "bots"]) assert.ok(unit("poller@.service").includes(`\nEnvironmentFile=-/etc/agent-board/%i-${file}.env\n`), file);
   assert.match(unit("health@.timer"), /^Unit=agent-board-health@%i.service$/m);
   // Config failures and zone mismatches exit 78, which systemd must not restart.
   assert.match(unit("poller@.service"), /^RestartPreventExitStatus=78$/m);

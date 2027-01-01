@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import { describe, test } from "node:test";
 import { runInNewContext } from "node:vm";
 import { serve } from "../page/serve.ts";
-import { judge, pullRequest, view } from "../page/view.ts";
+import { brainFile, judge, pullRequest, view } from "../page/view.ts";
 import { localWorker } from "./worker.mjs";
 
 const now = Date.UTC(2026, 0, 15, 12), minute = 60_000, hour = 60 * minute, day = 24 * hour;
@@ -68,9 +68,8 @@ describe("when the page speaks up", () => {
     assert.deepEqual(note("busy", read(5 * hour), now - 5 * hour, now - 2 * hour), ["silent", true, false]);
   });
 
-  test("an answered task is a question of time, and one for anyone needs a valid claim", () => {
-    assert.deepEqual(note("idle", { status: "answered", ...read(day - 1) }), ["answered", false, false]);
-    assert.deepEqual(note("idle", { status: "answered", ...read(day) }), ["unconfirmed", false, false]);
+  test("a reported task never counts as stuck, and one for anyone needs a valid claim", () => {
+    for (const age of [minute, 9 * day]) assert.deepEqual(note("idle", { status: "answered", ...read(age) }), ["answered", false, false]);
     const any = (age, more) => note("busy", { to: "any", ...read(age), ...more });
     assert.deepEqual(any(119 * minute), ["free", false, false]);
     assert.deepEqual(any(2 * hour), ["free", true, false]);
@@ -112,7 +111,7 @@ describe("what the page shows of a project", () => {
     const good = project(board());
     assert.equal(look([zone(good)]).owners[0].complete, true);
     // A zone without projects is no error, and one that doesn't answer is.
-    const alex = { name: "Alex", you: true, color: 0, complete: true, silent: [], empty: [] };
+    const alex = { name: "Alex", you: true, color: 0, complete: true, silent: [], empty: [], refused: [] };
     assert.deepEqual(look([zone()]), { now, projects: [], owners: [{ ...alex, empty: ["Work"] }] });
     assert.deepEqual(look([zone(good), home]).owners, [{ ...alex, complete: false, silent: ["Home"] }]);
     for (const p of [project(null), project(board(), { reported_at: now - 2 * hour - 1 }), project(board(), { reported_at: undefined })]) {
@@ -141,15 +140,44 @@ describe("what the page shows of a project", () => {
     assert.deepEqual(doing.map(c => c.id), [1, 9]);
   });
 
-  test("done is what somebody has said is done, with its verdict, and the rest is marked", () => {
+  test("done is what somebody has said is done, with its verdict, and what's only reported is neither running nor done", () => {
     const end = { closed_at: now - hour, closed_by: "codex", closed_in: 20 };
-    const { done, doing } = only(board({
+    const { done, doing, reported, state, agents } = only(board({
       finished: [{ ...task(1), ...end, verdict: "approved" }],
       questions_closed: [{ ...question(2), ...end, closed_at: now - minute, closed_by: "claude1" }],
       open: [task(3, { status: "answered", news_at: now - 2 * day }), task(4, { status: "answered" })],
     }));
-    assert.deepEqual(done.map(c => [c.id, c.how, c.verdict, c.by]), [[2, "question", null, "claude1"], [1, "done", "approved", "codex"], [3, "unconfirmed", null, "codex"]]);
-    assert.deepEqual(doing.map(c => c.id), [4]);
+    assert.deepEqual(done.map(c => [c.id, c.how, c.verdict, c.by]), [[2, "question", null, "claude1"], [1, "done", "approved", "codex"]]);
+    assert.deepEqual([doing, reported.map(c => c.id), state, agents[0].task], [[], [4, 3], "done", null]);
+  });
+
+  test("the page says how something ended, if the board does", () => {
+    const how = (kind, how, verdict = null) => {
+      const { done, rounds } = only(board({ finished: [ended(1, kind, "codex", hour, verdict, { how })] }));
+      return [...done, ...rounds][0].how;
+    };
+    for (const kind of ["task", "review"]) assert.deepEqual(["replaced", "ended", null, undefined].map(word => how(kind, word)), ["replaced", "ended", "done", "done"]);
+    // A review that its reviewer has closed without a result must not sound like an approval.
+    assert.deepEqual([how("task", "finished"), how("review", "finished"), how("run_sheet", "finished"), how("review", "finished", "approved")], ["finished", "done", "done", "done"]);
+  });
+
+  test("an agent that rests and doesn't pick up its mail needs a look, also without a task", () => {
+    const mail = (status, unread_since, since = now - day, more = {}) => {
+      const p = only(board({ agents: [{ ...agent("codex", status, since), unread_since }], ...more }));
+      return [p.mail.map(m => [m.agent, m.since, m.unknown]), p.state];
+    };
+    const late = now - 15 * minute, found = [[["codex", late, false]], "stuck"], none = [[], "done"];
+    for (const status of ["idle", "offline"]) assert.deepEqual(mail(status, late), found);
+    assert.deepEqual(mail(null, late, null), [[["codex", late, true]], "stuck"]);
+    // Not late yet, or the moment is still ahead, as for a quiet post. A Worker from before 1.6.0 doesn't say anything.
+    for (const at of [late + 1, now + minute, null, undefined]) assert.deepEqual(mail("idle", at), none);
+    // It has only just become free, so the next wake is on its way. After a day, that's no reason anymore.
+    assert.deepEqual([mail("idle", now - hour, now - minute), mail("idle", now - day, now - minute)[1], mail("busy", now - 3 * day)], [none, "stuck", none]);
+    // The task that it hasn't read says the same. One that it has read says something else.
+    const unread = task(1, { started: false, created_at: late, news_at: late });
+    assert.deepEqual(mail("idle", late, now - day, { open: [unread] }), [[], "stuck"]);
+    assert.deepEqual(mail("idle", late, now - day, { open: [task(1)] }), found);
+    assert.deepEqual(mail("idle", late, now - day, { open: [{ ...unread, to: "cursor" }] })[0], found[0]);
   });
 
   // Who closed it, how long ago, and with which verdict.
@@ -209,7 +237,12 @@ describe("what the page shows of a project", () => {
     for (const title of ["No number", "SPR #4", "PR #1234567", "PR #x", null]) assert.equal(pullRequest(title, "example/demo"), null, title);
     for (const repo of [null, "", "demo", "a/b/c", "../demo", "example/..", "example/.", "-a/b", "evil.test/x?/y", "a b/c", "example/demo#x", "example@evil/demo"]) {
       assert.equal(pullRequest("PR #1", repo), null, repo);
+      assert.equal(brainFile(repo), null, repo);
     }
+    assert.equal(brainFile("example/demo"), "https://github.com/example/demo/blob/HEAD/BRAIN.md");
+    assert.equal(brainFile("example/my.demo_1"), "https://github.com/example/my.demo_1/blob/HEAD/BRAIN.md");
+    assert.equal(only(board()).brain, "https://github.com/example/demo/blob/HEAD/BRAIN.md");
+    assert.equal(only(board(), { repo: null }).brain, null);
     // A title that shows nothing counts as none.
     assert.deepEqual(["\u200b\u202e ", "", "  ", "a"].map(title => only(board({ open: [task(1, { title })] })).doing[0].title), [null, null, null, "a"]);
   });
@@ -311,6 +344,16 @@ describe("what the Worker of the page answers", () => {
     assert.equal(response.headers.get("cache-control"), "no-store");
   });
 
+  test("what a zone has refused its bots shows for a day, and only if it makes sense", async () => {
+    const at = Date.now(), minute = 60_000, eng = { agent_id: "eng", since: at - 90 * minute, last_at: at - minute, count: 12 };
+    const get = async refused => (await (await serve(ask("/data"), env, signedIn, html, async url => {
+      const id = new URL(url).hostname.split(".")[0];
+      return Response.json({ trust_zone: id, projects: [], ...(id === "zone-a" && { refused }) });
+    })).json()).owners.map(o => o.refused);
+    assert.deepEqual(await get([eng, { ...eng, agent_id: "mkt", last_at: at - 25 * 60 * minute }]), [[{ zone: "zone-a", id: "eng", since: eng.since, at: eng.last_at, count: 12 }], []]);
+    for (const wrong of [undefined, null, "x", [null], [{ ...eng, agent_id: 1 }], [{ ...eng, count: "12" }], [{ agent_id: "eng" }]]) assert.deepEqual(await get(wrong), [[], []]);
+  });
+
   test("a zone that fails in any way is missing by name, and the others still show up", async t => {
     const logged = ["log", "error", "warn"].map(name => t.mock.method(console, name, () => {}));
     const big = new Error("secret-key-a at https://zone-a.test");
@@ -323,7 +366,8 @@ describe("what the Worker of the page answers", () => {
       const load = (url, options) => url.includes("zone-a") ? first(url, options) : answer("zone-b", [project(board(), { reported_at: Date.now() })])();
       const text = await (await serve(ask("/data"), env, signedIn, html, load)).text(), data = JSON.parse(text);
       assert.deepEqual([data.owners.map(o => [o.name, o.complete, o.silent]), data.projects.length], [[["Alex", false, ["zone-a"]], ["Sam", true, []]], 1], name);
-      assert.doesNotMatch(text, /secret-key|https:/);
+      // The page builds this GitHub link itself. Any other address would be one that a zone sent.
+      assert.doesNotMatch(text.replaceAll("https://github.com/example/demo/blob/HEAD/BRAIN.md", ""), /secret-key|https:/);
     }
     // Without a key, with an address that isn't safe, or with settings that nobody can read, nothing is asked.
     for (const more of [{ ZONES: settings("zone-a"), TOKEN_VIEWER_ZONE_A: undefined }, { TOKEN_VIEWER_ZONE_A: "", TOKEN_VIEWER_ZONE_B: undefined },
@@ -349,9 +393,10 @@ describe("what the Worker of the page answers", () => {
 });
 
 // Just enough of a browser to run the page's own script and read what it writes. CI has no real one.
-async function draw(data, { path = "", looked = null, answer = () => Response.json(data) } = {}) {
+async function draw(data, { path = "", looked = null, answer = () => Response.json(data), meanwhile = () => {} } = {}) {
   class Node {
-    constructor(tag) { Object.assign(this, { tag, children: [], style: {}, classList: { toggle() {} } }); }
+    constructor(tag) { Object.assign(this, { tag, children: [], style: {}, dataset: {}, classList: { toggle() {} } }); }
+    focus() { document.activeElement = this; }
     append(...more) { this.children.push(...more.map(child => child instanceof Node ? child : String(child))); }
     replaceChildren(...more) { this.children = []; this.append(...more); }
     addEventListener() {}
@@ -362,13 +407,18 @@ async function draw(data, { path = "", looked = null, answer = () => Response.js
   const byId = Object.fromEntries(["main", "home", "live", "when"].map(id => [id, new Node("div")]));
   const script = html.slice(html.indexOf('<script nonce="NONCE">') + 22, html.indexOf("</script>"));
   const timers = [];
+  const document = {
+    getElementById: id => byId[id], createElement: tag => new Node(tag), addEventListener() {}, visibilityState: "visible", activeElement: null,
+    querySelectorAll: wanted => { assert.equal(wanted, "main [data-at]"); return byId.main.all(node => node.dataset.at); },
+  };
   runInNewContext(script, {
-    document: { getElementById: id => byId[id], createElement: tag => new Node(tag), addEventListener() {}, querySelectorAll: () => [], visibilityState: "visible" },
+    document,
     location: { hash: "#" + path }, localStorage: { getItem: () => looked, setItem() {} }, fetch: async () => answer(), AbortSignal, Response,
     addEventListener() {}, setInterval: again => timers.push(again), scrollTo() {}, getSelection: () => ({ isCollapsed: true }), decodeURIComponent, console,
   });
   const settle = async () => { for (let i = 0; i < 20; i++) await new Promise(setImmediate); };
   await settle();
+  meanwhile(byId.main.all(node => node.dataset.at));
   // The same once more, as after half a minute. What it says must not depend on that.
   timers.forEach(again => again());
   await settle();
@@ -379,7 +429,7 @@ async function draw(data, { path = "", looked = null, answer = () => Response.js
   // A class without a style is usually one that somebody has removed for another part of the page.
   const css = html.slice(html.indexOf("<style"), html.indexOf("</style>")), classes = new Set(main.all(node => node.className).flatMap(node => node.className.split(" ")));
   assert.deepEqual([...classes].filter(name => !new RegExp(`\\.${name}(?![\\w-])`).test(css)), []);
-  return { text, when: when.textContent, heading: main.all(node => node.tag === "h1")[0].textContent, find, main };
+  return { text, when: when.textContent, heading: main.all(node => node.tag === "h1")[0].textContent, find, main, focused: document.activeElement };
 }
 
 describe("what the page writes", () => {
@@ -410,9 +460,29 @@ describe("what the page writes", () => {
     assert.match(alex.text, /Your projects.*Sam’s projects\|No active projects in Attic/);
     assert.match(guest.find("you")[0].textContent, /None of these projects is yours/);
     assert.match(alex.when, /^Live, updated just now$/);
+    assert.match(alex.text, /3 tasks are running, 1 needs a look|2 tasks are running, 1 needs a look/);
+    assert.match(alex.text, /1 for you, 3 running, 1 reported, 3 next/);
     // An answer that nobody has confirmed isn't finished, however long somebody was away.
     const back = await draw(view([{ ...work[0], projects: [demo("shop", { open: [task(1, { ...at(2 * day), status: "answered" })], answered_total: 1, open_total: 0 })] }], "Alex", time), { looked: String(time - 9 * day) });
-    assert.match(back.text, /nothing finished since you last looked.*Nothing yet\./);
+    assert.match(back.text, /No tasks are running, nothing is stuck, nothing finished since you last looked.*No tasks running\|+1 reported\|.*Nothing yet\./);
+  });
+
+  test("a line for each bot that was refused something, and where to answer a question", async () => {
+    const refused = [{ agent_id: "mkt", since: time - 3 * hour, last_at: time - 5 * minute, count: 12 }, { agent_id: "eng", since: time - hour, last_at: time - hour, count: 1 }];
+    const questions = ["eng", "cursor"].map((from, i) => question(i + 1, { ...at(minute), from, title: from + " asks" }));
+    const { text } = await draw(view([{ ...work[0], refused, projects: [demo("shop", { agents: resting, questions })] }], "Alex", time));
+    assert.match(text, /Work \(Alex\) has refused at least 12 calls by the bot mkt since [^|]+, the last one 5 min ago\.\|Work \(Alex\) has refused a call by the bot eng 1 h ago\./);
+    assert.match(text, /eng asks.*Answer in the chat of claude1 or cos.*cursor asks.*Answer in the chat of claude1 or cos/);
+    // Where a bot leads, questions are answered there.
+    const led = (lead, options) => draw(view([{ ...work[0], projects: [{ ...demo("shop", { agents: resting, questions }), overview: { ...demo("shop", { agents: resting, questions }).overview, lead } }] }], "Alex", time), options);
+    assert.match((await led("eng")).text, /eng asks.*Answer in eng’s chat.*cursor asks.*Answer in the chat of eng or cos/);
+    assert.match((await led("eng", { path: "zone-a/shop" })).text, /eng asks.*Answer in eng’s chat.*cursor asks.*Answer in the chat of eng or cos/);
+    assert.match((await led("cos")).text, /eng asks.*Answer in the chat of cos(?! or)/);
+    questions[1].from = "cos";
+    assert.match((await led("eng")).text, /cursor asks.*Answer in cos’s chat/);
+    questions[1] = { ...questions[1], from: "claude1", title: "claude1 asks" };
+    for (const lead of ["cos", "claude1"]) assert.match((await led(lead)).text, /claude1 asks.*Answer in claude1’s chat/);
+    assert.match((await led("eng")).text, /claude1 asks.*Answer in the chat of eng or cos/);
   });
 
   test("one project, seen by its owner and by somebody else", async () => {
@@ -421,10 +491,18 @@ describe("what the page writes", () => {
     assert.doesNotMatch(own.text, /without an approval/);
     assert.match(own.text, /Waiting for you\|1\|Which color\?.*Answer in claude1’s chat/);
     assert.match(other.text, /Waiting for Alex\|1\|Which color\?.*Alex answers in claude1’s chat/);
-    assert.match(own.text, /In progress\|4\|.*Task #3 without a title\|anyone · Nobody has taken it yet/);
+    assert.match(own.text, /In progress\|3\|.*\|1 reported, not marked as finished\|Task 5\|codex · 1 h ago\|Next/);
+    assert.match(own.text, /In progress\|3\|.*Task #3 without a title\|anyone · Nobody has taken it yet/);
     assert.match(own.text, /cos · Not read yet\. The status of cos isn’t known/);
-    assert.match(own.text, /Next\|3\|Next one\|And 2 more\. Plan by claude1/);
-    assert.deepEqual(own.main.all(node => node.tag === "a").map(link => link.href), ["https://github.com/example/demo/pull/5"]);
+    assert.match(own.text, /Next\|3\|The whole list\|Next one\|And 2 more\. Plan by claude1[^|]*\|Recently done/);
+    assert.deepEqual(own.main.all(node => node.tag === "a").map(link => link.href), ["https://github.com/example/demo/pull/5", "https://github.com/example/demo/blob/HEAD/BRAIN.md"]);
+    // With no plan, the link still says where the rest of the list is. Without a repository, there is no link.
+    const empty = await draw(view([zone(project(board()))], "Alex", time), { path: "zone-a/demo" });
+    assert.match(empty.text, /Next\|0\|The whole list\|No plan on the board yet/);
+    const bare = await draw(view([zone(project(board(), { repo: null }))], "Alex", time), { path: "zone-a/demo" });
+    assert.match(bare.text, /Next\|0\|No plan on the board yet/);
+    assert.doesNotMatch(bare.text, /The whole list/);
+    assert.deepEqual(bare.main.all(node => node.tag === "a"), []);
     // An address that's broken or names no project shows all projects.
     for (const path of ["%E0%A4%A", "zone-a/gone"]) assert.equal((await draw(view(work, "Alex", time), { path })).heading, "1 question for you");
   });
@@ -474,6 +552,58 @@ describe("what the page writes", () => {
     assert.match(await without([agent("claude1", "idle", time)]), /No tasks running\|+Nothing on the board yet\|/);
   });
 
+  test("a seat with a task opens and says who gave it, and one without has nothing to open", async () => {
+    const seats = async (codex, more = {}) => (await draw(view([{ id: "zone-a", name: "Work", owner: "Alex", projects: [demo("shop", { agents: [{ ...agent("codex", "busy", time), ...codex }, agent("cos", "idle", time)], open: [task(1, at(5 * minute))], ...more })] }], "Alex", time), { path: "zone-a/shop" }))
+      .find("seat").map(seat => [seat.tag, seat.textContent]);
+    assert.deepEqual(await seats(), [["details", "codex||Task 1|claude1 gave it 5 min ago · #1"], ["div", "cos|Free"]]);
+    // Only what somebody can open may be cut off.
+    assert.deepEqual(html.match(/[^{}\n]+(?=\{[^}]*line-clamp)/g), ["details.seat:not([open]) .two"]);
+    assert.deepEqual(await seats({}, { open: [] }), [["div", "codex|Busy"], ["div", "cos|Free"]]);
+    // Then the line is about its mail. Who gave the task would say nothing there.
+    assert.deepEqual((await seats({ status: "idle", since: time - day, acted_at: time - day, unread_since: time - 40 * minute }))[0], ["div", "codex|Hasn’t picked up its mail for 40 min"]);
+  });
+
+  test("the keyboard finds its place again after a refresh, or starts at the top", async () => {
+    const shop = open => view([{ id: "zone-a", name: "Work", owner: "Alex", projects: [demo("shop", { agents: [agent("claude2", "busy", time), agent("codex", "busy", time)], open })] }], "Alex", time);
+    const own = task(1, at(5 * minute)), other = task(2, { ...at(minute), to: "claude2" });
+    const after = async (path, pressed, first, second) => {
+      let calls = 0;
+      const page = await draw(null, { path, answer: () => Response.json(calls++ ? second : first), meanwhile: controls => controls.find(node => node.dataset.at === pressed).focus() });
+      assert.ok(calls > 1);
+      return page;
+    };
+    // claude2 has got its first task, so there's one more thing to press before the one of codex.
+    const moved = await after("zone-a/shop", "zone-a/shop/seat codex", shop([own]), shop([own, other]));
+    assert.deepEqual(moved.find("seat").map(seat => seat.children[0] === moved.focused), [false, true]);
+    const gone = await after("zone-a/shop", "zone-a/shop/seat codex", shop([own]), shop([other]));
+    assert.equal(gone.focused, gone.main);
+    assert.equal((await after("", "zone-a/shop", shop([own]), shop([own, other]))).focused.className, "p");
+    // Two things with the same name would take each other's place.
+    for (const path of ["", "zone-a/shop"]) {
+      const { main } = await draw(shop([own, other]), { path });
+      const names = main.all(node => ["button", "summary", "a"].includes(node.tag)).map(node => node.dataset.at);
+      assert.ok(names.length > 0 && names.every(Boolean), String(names));
+      assert.equal(new Set(names).size, names.length);
+    }
+  });
+
+  test("mail that nobody picks up shows in both views, and how a task ended is a word of its own", async () => {
+    const finished = ["finished", "replaced", "ended"].map((how, i) => ({ ...task(20 + i, at(hour)), closed_at: time - minute, closed_by: "claude1", closed_in: 40, verdict: null, how }));
+    const agents = [{ ...agent("codex", "idle", time - day), unread_since: time - 40 * minute }, { ...agent("cos", null, null), unread_since: time - 2 * day }];
+    const zones = [{ id: "zone-a", name: "Work", owner: "Alex", projects: [demo("shop", { agents, open: [task(1, at(minute)), task(2, { ...at(day), status: "answered" })], answered_total: 6, open_total: 1, finished })] }];
+    const all = await draw(view(zones, "Alex", time)), one = await draw(view(zones, "Alex", time), { path: "zone-a/shop" });
+    assert.match(all.text, /1 task is running, 2 need a look.*Needs a look\|+1 running, 6 reported, 3 done\|/);
+    assert.match(all.text, /Stuck or gone quiet\|cos hasn’t picked up its mail\|shop name\| · \|Unread for 2 days\. The status of cos isn’t known\|codex hasn’t picked up its mail\|shop name\| · \|Unread for 40 min\|/);
+    assert.match(one.text, /\|codex\|Hasn’t picked up its mail for 40 min\|cos\|Hasn’t picked up its mail for 2 days\|/);
+    assert.match(one.text, /In progress\|1\|Task 1\|.*\|6 reported, not marked as finished\|Task 2\|codex · 24 h ago\|And 5 older ones on the board\.\|Next/);
+    assert.match(one.text, /Finished by claude1.*Replaced by claude1.*Ended by claude1/);
+    // A result says what it's about, if the reviewer has named it and the board sends it.
+    const result = async more => (await draw(view([{ ...zones[0], projects: [demo("shop", { finished: [{ ...finished[0], kind: "review", closed_by: "codex", ...more }] })] }], "Alex", time), { path: "zone-a/shop" })).text;
+    assert.match(await result({ verdict: "approved", about: "PR #8" }), /\|Approved by codex: PR #8 · 1 min ago/);
+    assert.match(await result({ verdict: "change_first", about: "PR #8" }), /\|claude1 · Changes to PR #8 asked for by codex 1 min ago/);
+    for (const about of [null, undefined]) assert.match(await result({ verdict: "approved", about }), /\|Approved by codex · 1 min ago/);
+  });
+
   test("the tag of a project says stuck only if something is stuck", async () => {
     const tagOf = async (task, agents) => (await draw(view([{ id: "zone-a", name: "Work", owner: "Alex", projects: [demo("shop", { agents, open: [task] })] }], "Alex", time))).find("tag")[0].textContent;
     assert.equal(await tagOf(task(1, at(3 * hour)), resting), "Stuck");
@@ -489,7 +619,7 @@ describe("what the page writes", () => {
     assert.deepEqual([data.projects[0].state, data.projects[0].doing.length], ["stuck", 2]);
     // The new page with an answer from the Worker before it, for example after a step back.
     const old = JSON.parse(JSON.stringify(data));
-    delete old.projects[0].rounds;
+    for (const field of ["rounds", "reported", "mail"]) delete old.projects[0][field];
     for (const path of ["", "zone-a/shop"]) assert.match((await draw(old, { path })).text, /Needs a look/);
     // And with one that it can't show at all.
     for (const change of [p => { p.state = "new"; }, p => { delete p.doing; }]) {
@@ -567,7 +697,7 @@ test("the bundled page reads a real board, and refuses everyone who hasn't signe
   const [{ questions: [q], doing: [c], state, agents }] = data.projects;
   assert.deepEqual([state, q.title, q.text, q.part_of], ["asked", "Which one?", "The first is cheaper.", id]);
   assert.deepEqual([c.title, c.by, c.note, c.pr.url], ["Build it, see PR #3", "codex", "queued", "https://github.com/example/demo/pull/3"]);
-  assert.deepEqual([data.owners, agents.map(a => a.id)], [[{ name: "Alex", you: true, color: 0, complete: true, silent: [], empty: [] }], ["codex", "cos"]]);
+  assert.deepEqual([data.owners, agents.map(a => a.id)], [[{ name: "Alex", you: true, color: 0, complete: true, silent: [], empty: [], refused: [] }], ["codex", "cos"]]);
   assert.doesNotMatch(JSON.stringify(data), /secret text/);
   assert.ok(!JSON.stringify(data).includes(request.tokens.viewer));
 });

@@ -1,13 +1,13 @@
 {
   "name": "agent-board",
-  "version": "1.5.0",
+  "version": "1.9.0",
   "private": true,
   "type": "module",
   "engines": { "node": ">=22.19.0" },
   "scripts": {
     "dev": "wrangler dev --local",
     "typecheck": "tsc --noEmit",
-    "lint:shell": "shellcheck --severity=warning scripts/*.sh template/scripts/*.sh deploy/*/*.sh deploy/claude-cli-update/claude",
+    "lint:shell": "shellcheck --severity=warning scripts/*.sh .board/*.sh deploy/*/*.sh deploy/claude-cli-update/claude",
     "test": "node --test test/*.test.mjs"
   },
   "dependencies": {

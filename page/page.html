@@ -17,12 +17,14 @@ p{margin:0}.s{font-size:14px;color:var(--soft)}
 .t{unicode-bidi:isolate;overflow-wrap:anywhere}
 button{font:inherit;color:inherit;background:none;border:0;padding:0;text-align:start;cursor:pointer}
 a{color:var(--teal)}
-:focus-visible{outline:3px solid var(--teal);outline-offset:3px}
+:focus-visible{outline:3px solid var(--teal);outline-offset:3px}#main:focus{outline:0}
 .bar{border-bottom:1px solid var(--rule)}.bar .w{display:flex;flex-wrap:wrap;gap:4px 20px;align-items:center;min-height:52px}
 .home{font-size:19px;min-height:44px}.live{margin-inline-start:auto}
 .dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--teal);margin-inline-end:7px}.off .dot{background:var(--warn)}
 .problem{border-block:2px solid var(--warn);color:var(--warn);padding:14px 0;margin-top:22px;font-weight:600}
-.head{padding-block:clamp(26px,4vw,48px) 22px;display:grid;gap:10px}
+.head{padding-block:clamp(16px,2vw,26px) 18px;display:grid;gap:10px}
+/* A project has its name, its state and the way back in one line. */
+.head.one{display:flex;flex-wrap:wrap;gap:0 18px;align-items:center;padding-block:8px}.one h1{font-size:clamp(24px,2.4vw,30px)}
 .top{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(0,1fr);gap:clamp(24px,4vw,56px);padding-bottom:36px}
 .main{display:grid;gap:30px;align-content:start}
 .you{background:var(--c);color:var(--on);padding:clamp(18px,2.6vw,30px);display:grid;gap:4px;align-self:start}
@@ -40,9 +42,12 @@ a{color:var(--teal)}
 .p:hover{background:var(--wash)}.p b{font-weight:600;font-size:17px;margin-inline-end:5px}.line{display:block}
 .tag{display:inline-block;font-size:14px;font-weight:600;padding:3px 10px;border:1.5px solid currentColor;white-space:nowrap}
 .tag+.s{margin-inline-start:8px}.tag.you1{background:var(--c);color:var(--on);border-color:var(--c)}.tag.wait{color:var(--c)}.tag.stuck,.tag.old{color:var(--warn)}.tag.done{color:var(--soft);font-weight:500}.tag.ok{color:var(--teal)}
-.mix{display:flex;height:7px;gap:2px;margin-bottom:5px}.mix .a{background:var(--c)}.mix .b{background:color-mix(in srgb,var(--teal) 55%,var(--bg))}.mix .c{background:var(--rule)}.mix .d{background:var(--soft)}
-.agents{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));border-block:1px solid var(--rule);margin-bottom:26px}
-.agents div{padding:12px 12px 12px 0}.agents div+div{padding-inline-start:12px;border-inline-start:1px solid var(--rule)}.agents b{display:block;font-weight:600}
+.mix{display:flex;height:7px;gap:2px;margin-bottom:5px}.mix .a{background:var(--c)}.mix .b{background:color-mix(in srgb,var(--teal) 55%,var(--bg))}.mix .e{background:color-mix(in srgb,var(--teal) 25%,var(--bg))}.mix .c{background:var(--rule)}.mix .d{background:var(--soft)}
+/* As many seats in a row as fit. The line to the left of each first one is outside of the box. */
+.agents{border-block:1px solid var(--rule);margin-bottom:20px;overflow:clip}.agents>div{display:grid;grid-template-columns:repeat(auto-fit,minmax(134px,1fr));margin-inline-start:-13px}
+.seat{padding:9px 12px;border-inline-start:1px solid var(--rule)}.seat b{display:block;font-weight:600}.seat .s{display:block;line-height:1.4}
+.seat summary{list-style:none;cursor:pointer}.seat summary::-webkit-details-marker{display:none}.seat summary b::after{content:"";display:inline-block;width:6px;height:6px;margin-inline-start:8px;border:solid var(--soft);border-width:0 1.5px 1.5px 0;transform:translateY(-3px) rotate(45deg)}.seat[open] summary b::after{transform:rotate(225deg)}
+details.seat:not([open]) .two{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}.seat summary:hover b{text-decoration:underline}.seat .more{margin-top:5px}
 .cols{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:22px;padding-bottom:40px;align-items:start}
 .col h2{font-size:19px;padding-bottom:8px;border-bottom:2px solid var(--ink);display:flex;justify-content:space-between}
 .col.y h2,.other h2{border-color:var(--c);color:var(--c)}
@@ -52,11 +57,11 @@ a{color:var(--teal)}
 .ask{margin:2px 0 12px;font-size:15px;white-space:pre-line}
 .back{color:var(--teal);font-weight:500;min-height:44px}
 .empty,.note{padding:14px 0;color:var(--soft)}.plan{padding:11px 0;border-bottom:1px solid var(--rule)}
-@media(max-width:860px){.top{grid-template-columns:minmax(0,1fr)}.cols{grid-template-columns:repeat(2,minmax(0,1fr))}.agents{grid-template-columns:repeat(2,minmax(0,1fr))}.agents div,.agents div+div{padding-inline:10px;border:0}}
+@media(max-width:860px){.top{grid-template-columns:minmax(0,1fr)}.cols{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:520px){.cols{grid-template-columns:minmax(0,1fr)}.live{margin:0;width:100%;padding-bottom:8px}}
 </style></head><body>
 <div class="bar"><div class="w"><button class="home" id="home">Projects</button><span class="s live" id="live" role="status"><span class="dot"></span><span id="when">Loading</span></span></div></div>
-<main class="w" id="main"><div class="head"><h1>Loading your projects</h1></div></main>
+<main class="w" id="main" tabindex="-1"><div class="head"><h1>Loading your projects</h1></div></main>
 <noscript><p class="w">This page needs JavaScript.</p></noscript>
 <script nonce="NONCE">{
 "use strict";
@@ -65,8 +70,10 @@ const $ = id => document.getElementById(id);
 
 // Everything is built from elements and plain text. Agents write the titles, so nothing here turns text into HTML.
 function el(tag, options, ...children) {
-  const { flex, ...rest } = options ?? {};
+  const { flex, at, ...rest } = options ?? {};
   const node = Object.assign(document.createElement(tag), rest);
+  // Everything that somebody can press has a name of its own, so that the keyboard finds it again after a refresh.
+  if (at) node.dataset.at = at;
   if (flex) node.style.flex = flex;
   node.append(...children.flat(Infinity).filter(child => child !== null && child !== undefined && child !== false && child !== ""));
   return node;
@@ -87,7 +94,8 @@ const date = at => new Date(at).toLocaleDateString([], { month: "long", day: "nu
 // "You" is whoever looks at the page. Everybody else has a name.
 const isYou = owner => data.owners.some(o => o.name === owner && o.you);
 const person = owner => isYou(owner) ? "you" : owner;
-const chat = (agent, owner) => `${isYou(owner) ? "Answer in" : `${owner} answers in`} ${agent === "claude1" || agent === "cos" ? agent + "’s chat" : "the chat of claude1 or cos"}`;
+// The one who leads the project is normally claude1, also if it asks before it has registered. It can be a bot, such as mkt.
+const chat = (agent, owner, lead) => `${isYou(owner) ? "Answer in" : `${owner} answers in`} ${[lead, "cos", ...(lead === "cos" ? ["claude1"] : [])].includes(agent) ? agent + "’s chat" : `the chat of ${lead === "cos" ? "" : lead + " or "}cos`}`;
 const states = { stuck: ["stuck", "Stuck"], old: ["old", "Old data"], ok: ["ok", "On track"], done: ["done", "No tasks running"] };
 function noteOf(c, owner) {
   const unsure = c.unknown ? `. The status of ${c.by} isn’t known` : "";
@@ -95,16 +103,17 @@ function noteOf(c, owner) {
     sent: `Not read yet${unsure}`, queued: `Waits until ${c.by} is free`, unread: `Not picked up for ${age(c.since)}${unsure}`,
     free: c.alarm ? `Nobody has taken it for ${age(c.since)}` : "Nobody has taken it yet", working: "",
     waiting: `Waits for ${c.waits_for === "operator" ? person(owner) : c.waits_for}`, quiet: `Quiet for ${age(c.since)}${unsure}`, stuck: `Stuck: no news for ${age(c.since)}${unsure}`,
-    silent: `No news from ${c.by} for ${age(c.since)}`, answered: "Answered, not marked as finished",
-    changes: `Changes asked for by ${c.asked_by} ${ago(c.since)}`,
+    silent: `No news from ${c.by} for ${age(c.since)}`, mail: `Unread for ${age(c.since)}${unsure}`,
+    changes: `Changes ${c.about ? `to ${c.about} ` : ""}asked for by ${c.asked_by} ${ago(c.since)}`,
   }[c.note];
 }
-const verdicts = { approved: "Approved", change_first: "Changes asked for" };
+const verdicts = { approved: "Approved", change_first: "Changes asked for" }, ends = { finished: "Finished", replaced: "Replaced", ended: "Ended" };
 function ending(c) {
-  if (c.how === "unconfirmed") return "Answered, not confirmed";
   if (c.how === "question") return `Question closed by ${c.by}, not an approval`;
-  return (verdicts[c.verdict] ?? (c.by ? "Closed" : "Finished")) + (c.by ? ` by ${c.by}` : "");
+  return (verdicts[c.verdict] ?? ends[c.how] ?? (c.by ? "Closed" : "Finished")) + (c.by ? ` by ${c.by}` : "") + (c.about ? `: ${c.about}` : "");
 }
+// Mail that an agent doesn't pick up looks like a task that needs a look, but it has no card.
+const mailOf = p => (p.mail ?? []).map(m => ({ ...m, by: m.agent, title: `${m.agent} hasn’t picked up its mail`, note: "mail", alarm: true }));
 
 // ---- Data ----
 let data = null, loadedAt = 0, trouble = "", looked = Number(read("looked")) || Date.now() - 24 * hour;
@@ -139,17 +148,18 @@ const badge = owner => el("span", { className: `o t ${color(owner)}` }, owner);
 let shown = "";
 // Projects of several people can stand side by side, so each one says whose it is.
 const named = p => [el("span", { className: "t" }, p.name), data.owners.length > 1 && !shown && [" · ", badge(p.owner)]];
-const go = (p, options, ...children) => el("button", { ...options, onclick: () => { location.hash = key(p); scrollTo(0, 0); } }, ...children);
+const go = (p, c, options, ...children) => el("button", { ...options, at: c ? `${key(p)}/${c.id ?? `mail ${c.agent}`}` : key(p), onclick: () => { location.hash = key(p); scrollTo(0, 0); } }, ...children);
 const tag = p => p.state === "asked" ? el("span", { className: isYou(p.owner) ? "tag you1" : "tag wait" }, `Waiting for ${person(p.owner)}`)
   : el("span", { className: "tag " + states[p.state][0] }, p.state === "stuck" && !p.doing.some(c => c.note === "stuck") ? "Needs a look" : states[p.state][1]);
 const late = () => trouble !== "" || Date.now() - loadedAt > lateMs;
-const recent = p => p.done.filter(c => c.at > looked && c.how !== "unconfirmed");
+const recent = p => p.done.filter(c => c.at > looked);
 
 function problems(projects, owners) {
   const lines = [
     late() && `${trouble || "The page isn’t up to date."}${loadedAt ? ` What you see is from ${clock(loadedAt)}.` : ""}`,
     data && !data.owners.length && "No zone is set up for this page.",
     ...owners.flatMap(o => o.silent.map(zone => `${zone} (${o.name}) doesn’t answer. Its projects are missing here.`)),
+    ...owners.flatMap(o => o.refused.map(r => `${r.zone} (${o.name}) has refused ${r.count > 1 ? `at least ${r.count} calls` : "a call"} by the bot ${r.id}${r.count > 1 ? ` since ${date(r.since)}, ${clock(r.since)}, the last one` : ""} ${ago(r.at)}.`)),
     ...projects.filter(p => p.old).map(p => p.reported_at ? `${p.name} (${p.owner}) last reported ${ago(p.reported_at)}. It can look different by now.` : `${p.name} (${p.owner}) hasn’t reported yet.`),
   ].filter(Boolean);
   return lines.length ? el("div", { className: "problem", role: "alert" }, lines.map(line => el("p", null, line))) : null;
@@ -167,8 +177,8 @@ function overview() {
   };
   const { list, count } = asked(main?.name), known = data.owners.length > 0 && (main?.complete ?? true) && !late();
   const sure = data.owners.length > 0 && owners.every(o => o.complete) && !late();
-  const looks = each(all, p => p.doing.filter(c => c.alarm || c.note === "quiet")).sort((a, b) => Number(b.c.alarm ?? 0) - Number(a.c.alarm ?? 0) || a.c.since - b.c.since);
-  const alarms = looks.filter(x => x.c.alarm).length, running = all.reduce((n, p) => n + p.doing.length + p.more, 0) - alarms;
+  const looks = each(all, p => [...p.doing.filter(c => c.alarm || c.note === "quiet"), ...mailOf(p)]).sort((a, b) => Number(b.c.alarm ?? 0) - Number(a.c.alarm ?? 0) || a.c.since - b.c.since);
+  const alarms = looks.filter(x => x.c.alarm).length, running = all.reduce((n, p) => n + p.doing.filter(c => !c.alarm).length + p.more, 0);
   const ended = each(all, recent).sort((a, b) => b.c.at - a.c.at);
   const more = (n, words = "on the board") => n > 0 && el("p", { className: "empty" }, `And ${n} more ${words}.`);
   const picks = [["", data.owners.length === 2 ? "Both" : "Everybody"], ...data.owners.map(o => [o.name, `Only ${o.name}`])];
@@ -179,21 +189,21 @@ function overview() {
       el("p", { className: "s" }, [running ? `${plural(running, "task is", "tasks are")} running` : "No tasks are running", alarms ? `${alarms} ${alarms === 1 ? "needs" : "need"} a look` : sure ? "nothing is stuck" : "but not everything is known",
         `${ended.length || "nothing"} finished since you last looked`].join(", ")),
       data.owners.length > 1 && el("div", { className: "pick", role: "group", ariaLabel: "Whose projects" }, picks.map(([owner, label]) =>
-        el("button", { ariaPressed: String(shown === owner), className: "t", onclick: () => { shown = owner; draw(); } }, label)))),
+        el("button", { at: `pick ${owner}`, ariaPressed: String(shown === owner), className: "t", onclick: () => { shown = owner; draw(); } }, label)))),
     el("div", { className: "top" }, el("div", { className: "main" },
       el("section", { className: `you ${main ? color(main.name) : "c0"}` }, el("h2", { className: "t" }, count ? `Waiting for ${name}` : known ? "Nothing open" : "Not known right now"),
-        list.map(({ p, c }) => go(p, null, el("b", null, title(c)), s(el("span", { className: "t" }, p.name), ` · ${c.from} asked ${ago(c.created_at)}`),
-          el("span", { className: "q t" }, c.text), s(chat(c.from, p.owner)))),
+        list.map(({ p, c }) => go(p, c, null, el("b", null, title(c)), s(el("span", { className: "t" }, p.name), ` · ${c.from} asked ${ago(c.created_at)}`),
+          el("span", { className: "q t" }, c.text), s(chat(c.from, p.owner, p.lead)))),
         count > list.length && el("p", { className: "s" }, `And ${count - list.length} more on the boards.`),
         !count && el("p", { className: "s" }, main ? "New questions on the board show up here. Agents can also ask in their chat." : "None of these projects is yours.")),
       el("div", { className: "all" }, owners.map(o => el("section", { className: color(o.name) },
         el("div", { className: "group" }, el("h2", { className: "t" }, o.you ? "Your projects" : `${o.name}’s projects`), o.empty.length > 0 && s(`No active projects in ${o.empty.join(" and ")}`)),
         all.filter(p => p.owner === o.name).map(p => {
-          const parts = [[p.questions.length + p.more_questions, "a", `for ${person(p.owner)}`], [p.doing.length + p.more, "b", "running"],
+          const parts = [[p.questions.length + p.more_questions, "a", `for ${person(p.owner)}`], [p.doing.length + p.more, "b", "running"], [(p.reported?.length ?? 0) + p.more_answered, "e", "reported"],
             [p.plan ? p.plan.lines.length + p.plan.more : 0, "c", "next"], [p.done.length, "d", "done"]].filter(([n]) => n);
           // Only who says so and has done something lately. An open task alone doesn't mean that somebody is on it.
           const busy = p.agents.filter(a => a.status === "busy" && now - Math.max(a.acted_at, a.since) < 2 * hour).map(a => a.id);
-          return go(p, { className: "p" }, el("span", null, el("b", { className: "t" }, p.name), " ", s(p.zone_name)), tag(p),
+          return go(p, null, { className: "p" }, el("span", null, el("b", { className: "t" }, p.name), " ", s(p.zone_name)), tag(p),
             el("span", { className: "wide" }, el("span", { className: "mix", ariaHidden: "true" }, parts.map(([n, c]) => el("i", { className: c, flex: String(n) }))),
               s([parts.map(([n, , word]) => `${n} ${word}`).join(", "), busy.length && `${busy.join(", ")} at work`].filter(Boolean).join(" · ") || "Nothing on the board yet")));
         }))))),
@@ -201,14 +211,14 @@ function overview() {
         !shown && data.owners.filter(o => !o.you).map(o => {
           const theirs = asked(o.name);
           return el("section", { className: `other ${color(o.name)}` }, el("h2", { className: "t" }, `Waiting for ${o.name}`),
-            theirs.list.map(({ p, c }) => go(p, { className: "row" }, el("b", null, title(c)), s(el("span", { className: "t" }, p.name), ` · ${c.from} asked ${ago(c.created_at)}`))),
+            theirs.list.map(({ p, c }) => go(p, c, { className: "row" }, el("b", null, title(c)), s(el("span", { className: "t" }, p.name), ` · ${c.from} asked ${ago(c.created_at)}`))),
             more(theirs.count - theirs.list.length), !theirs.count && el("p", { className: "empty" }, o.complete && !late() ? "Nothing on the board right now." : "Nothing that this page knows of."));
         }),
         el("section", null, el("h2", null, "Stuck or gone quiet"),
-          looks.map(({ p, c }) => go(p, { className: "row" }, el("b", null, title(c)), s(named(p), " · ", el("span", { className: c.alarm ? "warn" : "" }, noteOf(c, p.owner))))),
+          looks.map(({ p, c }) => go(p, c, { className: "row" }, el("b", null, title(c)), s(named(p), " · ", el("span", { className: c.alarm ? "warn" : "" }, noteOf(c, p.owner))))),
           !looks.length && el("p", { className: "empty" }, sure ? "Nothing is stuck." : "Nothing that this page knows of.")),
         el("section", null, el("h2", null, "Finished since you last looked"),
-          ended.slice(0, 6).map(({ p, c }) => go(p, { className: "row" }, el("b", null, title(c)), s(named(p), ` · ${ending(c)} · ${ago(c.at)}`))),
+          ended.slice(0, 6).map(({ p, c }) => go(p, c, { className: "row" }, el("b", null, title(c)), s(named(p), ` · ${ending(c)} · ${ago(c.at)}`))),
           more(ended.length - 6, "in the projects"), !ended.length && el("p", { className: "empty" }, "Nothing yet.")))),
   ];
 }
@@ -218,21 +228,21 @@ function project(p) {
   // It stays open or closed after a refresh.
   const fold = (name, start, head, ...children) => {
     const id = `${key(p)}/${name}`;
-    const node = el("details", { className: "card", open: open.has(id) || (start && !open.has("-" + id)) }, el("summary", null, head), ...children);
+    const node = el("details", { className: name.startsWith?.("seat ") ? "seat" : "card", open: open.has(id) || (start && !open.has("-" + id)) }, el("summary", { at: id }, head), ...children);
     node.addEventListener("toggle", () => { open.delete(node.open ? "-" + id : id); open.add(node.open ? id : "-" + id); });
     return node;
   };
   const card = (c, note, warn, steps, text, from) => fold(c.id, text !== undefined, [el("b", null, title(c)), note && el("span", { className: warn ? "s warn" : "s" }, note)],
-    text !== undefined && [el("p", { className: "ask t" }, text), el("p", { className: "note s" }, chat(from, p.owner))],
+    text !== undefined && [el("p", { className: "ask t" }, text), el("p", { className: "note s" }, chat(from, p.owner, p.lead))],
     el("ol", null, steps.filter(Boolean).map(step => el("li", null, step)),
-      c.pr && el("li", null, el("a", { href: c.pr.url, target: "_blank", rel: "noopener noreferrer" }, `PR #${c.pr.number} on GitHub`))));
+      c.pr && el("li", null, el("a", { at: `${key(p)}/${c.id}/pr`, href: c.pr.url, target: "_blank", rel: "noopener noreferrer" }, `PR #${c.pr.number} on GitHub`))));
   const part = c => c.part_of && `Belongs to #${c.part_of}`;
   const columns = [
     [`Waiting for ${person(p.owner)}`, p.questions.length + p.more_questions, p.questions.map(c => card(c, `${c.from} asked ${ago(c.created_at)}`, false, [`#${c.id} on the board`, part(c)], c.text, c.from)),
       p.more_questions ? `And ${p.more_questions} more on the board.` : p.questions.length ? "" : p.tracked ? "No open questions" : "Questions aren’t tracked here yet"],
     ["In progress", p.doing.length + p.more, p.doing.map(c => card(c, [c.by ?? "anyone", c.note === "working" && ago(c.since), noteOf(c, p.owner)].filter(Boolean).join(" · "), c.alarm,
       [`${c.from} gave it to ${c.to === "any" ? "anyone" : c.to}, ${ago(c.created_at)}`, c.kind !== "task" && `Kind: ${c.kind.replace("_", " ")}`, `#${c.id} on the board`, part(c)])),
-      p.more || p.more_answered ? `And ${p.more + p.more_answered} older ones on the board.` : p.doing.length ? "" : "Nothing here"],
+      p.more ? `And ${p.more} older ones on the board.` : p.doing.length ? "" : "Nothing here"],
     ["Next", p.plan ? p.plan.lines.length + p.plan.more : 0, p.plan ? p.plan.lines.map(line => el("p", { className: "plan t" }, line)) : [],
       p.plan ? `${p.plan.more ? `And ${p.plan.more} more. ` : ""}Plan by ${p.plan.from} from ${date(p.plan.at)}` : "No plan on the board yet"],
     ["Recently done", p.done.length, p.done.map(c => card(c, `${ending(c)} · ${ago(c.at)}`, false, [`${c.from} asked for it ${ago(c.created_at)}`, `#${c.id} on the board${c.in ? `, closed in #${c.in}` : ""}`, part(c)])),
@@ -241,13 +251,31 @@ function project(p) {
   // Earlier versions of something that's reviewed usually end like this. An older Worker doesn't know them yet.
   const rounds = p.rounds?.length > 0 && fold("rounds", false, s(`${plural(p.rounds.length, "review", "reviews")} without an approval`),
     el("ol", null, p.rounds.map(c => el("li", null, title(c), el("span", { className: "s line" }, `${ending(c)} · ${ago(c.at)}`)))));
+  // Nobody has said that these are finished, so they're neither running nor done.
+  const reported = p.reported?.length > 0 && fold("reported", false, s(`${p.reported.length + p.more_answered} reported, not marked as finished`),
+    el("ol", null, p.reported.map(c => el("li", null, title(c), el("span", { className: "s line" }, `${c.by} · ${ago(c.since)}`)))),
+    p.more_answered > 0 && el("p", { className: "empty" }, `And ${p.more_answered} older ones on the board.`));
+  const lineOf = a => {
+    const mail = mailOf(p).find(m => m.agent === a.id);
+    if (mail) return el("span", { className: "warn" }, `Hasn’t picked up its mail for ${age(mail.since)}`);
+    return a.task ? [el("span", { className: a.task.alarm ? "warn" : "" }, a.task.alarm ? "Needs a look: " : ""), title(a.task)] : { busy: "Busy", idle: "Free", offline: "Offline" }[a.status] ?? "Status not known";
+  };
+  // Two lines of the task are enough to know what it is. A click shows the rest.
+  const seat = a => {
+    // If the line is about its mail, the task isn't in it.
+    const c = a.task && !mailOf(p).some(m => m.agent === a.id) && p.doing.find(c => c.id === a.task.id), line = el("span", { className: "s two" }, lineOf(a));
+    return c ? fold(`seat ${a.id}`, false, [el("b", null, a.id), line], el("span", { className: "s more" }, `${c.from} gave it ${ago(c.created_at)} · #${c.id}`))
+      : el("div", { className: "seat" }, el("b", null, a.id), line);
+  };
   return [
     problems([p], []),
-    el("div", { className: "head" }, el("button", { className: "back", onclick: home }, "← All projects"), el("h1", { className: "t" }, p.name), el("p", { className: color(p.owner) }, tag(p), s(data.owners.length > 1 && [badge(p.owner), " · "], p.zone_name))),
-    el("div", { className: "agents" }, p.agents.map(a => el("div", null, el("b", null, a.id),
-      s(a.task ? [el("span", { className: a.task.alarm ? "warn" : "" }, a.task.alarm ? "Needs a look: " : ""), title(a.task)] : { busy: "Busy", idle: "Free", offline: "Offline" }[a.status] ?? "Status not known")))),
+    el("div", { className: "head one" }, el("button", { at: "back", className: "back", onclick: home }, "← All projects"), el("h1", { className: "t" }, p.name), el("p", { className: color(p.owner) }, tag(p), s(data.owners.length > 1 && [badge(p.owner), " · "], p.zone_name))),
+    el("div", { className: "agents" }, el("div", null, p.agents.map(seat))),
     el("div", { className: "cols" }, columns.map(([name, count, cards, end], i) => el("section", { className: i ? "col" : `col y ${color(p.owner)}` },
-      el("h2", { className: "t" }, name, el("span", null, String(count))), cards, end && el("p", { className: "empty" }, end), i === 3 && rounds))),
+      el("h2", { className: "t" }, name, el("span", null, String(count))),
+      i === 2 && p.brain && el("p", { className: "empty" }, el("a", { at: `${key(p)}/brain`, href: p.brain, target: "_blank", rel: "noopener noreferrer" }, "The whole list")),
+      cards, end && el("p", { className: "empty" }, end),
+      i === 1 && reported, i === 3 && rounds))),
   ];
 }
 
@@ -268,7 +296,7 @@ function draw() {
     return;
   }
   const chosen = data.projects.find(p => key(p) === wanted());
-  const index = [...document.querySelectorAll("main button, main summary, main a")].indexOf(document.activeElement);
+  const focused = document.activeElement?.dataset.at;
   let parts;
   try {
     parts = (chosen ? project(chosen) : overview()).filter(Boolean);
@@ -280,8 +308,9 @@ function draw() {
     parts = [el("div", { className: "problem", role: "alert" }, el("p", null, "The page has changed. Reload it.")), el("div", { className: "head" }, el("h1", null, "Some data is missing"))];
   }
   $("main").replaceChildren(...parts);
-  // The keyboard stays where it was after a refresh.
-  if (index >= 0) document.querySelectorAll("main button, main summary, main a")[index]?.focus({ preventScroll: true });
+  // The keyboard stays where it was after a refresh, also if something new has come before it. If that isn't there anymore,
+  // it starts at the top again. On something else, the next key would open the wrong thing.
+  if (focused) ([...document.querySelectorAll("main [data-at]")].find(node => node.dataset.at === focused) ?? $("main")).focus({ preventScroll: true });
 }
 $("home").onclick = home;
 addEventListener("hashchange", draw);

@@ -94,6 +94,18 @@ test("triage keeps one release notice above summaries and ignores post imitation
   assert.deepEqual([summary.action, summary.board_notice], ["noop", "News"]);
 });
 
+test("triage passes on what the board reminds of only once a day, also without a new post", async t => {
+  const reminders = { given_tasks: [{ id: 7, to: "claude2", title: "One", extra: "x" }, { id: 8, to: "codex", title: null }], given_tasks_total: 2, given_tasks_hint: "Close them", plan_hint: "The plan is old" };
+  const expected = [[{ id: 7, to: "claude2", title: "One" }, { id: 8, to: "codex", title: null }], "Close them", "The plan is old"];
+  for (const posts of [[], [post]]) {
+    const { run } = await board(t, () => ({ ...empty, ...reminders, posts }));
+    const result = await run(targeted);
+    assert.deepEqual([result.given_tasks, result.given_tasks_hint, result.plan_hint, result.given_tasks_total], [...expected, 2], `${posts.length} posts`);
+  }
+  const { run } = await board(t, () => ({ ...empty, posts: [post] }));
+  assert.ok(!Object.keys(await run(targeted)).some(key => /given|plan/.test(key)));
+});
+
 test("targeted acknowledges and summarizes every recipient with the CoS credentials and user agent", async t => {
   const { run, calls } = await board(t, () => ({ ...empty, posts: [post] }));
   const result = await run(targeted);
@@ -354,12 +366,17 @@ test("100 posts with JSON control characters stay compact, even on a partial ale
   assert.ok(JSON.stringify(result).length < 50_000);
 });
 
-test("an undeliverable alert explains a rejected Codex login, and any other code changes nothing", async t => {
+test("an undeliverable alert explains known causes and ignores other codes", async t => {
   const { run } = await board(t, () => ({ ...empty, posts: [post] }));
   const plain = await run({ ...targeted, kind: "undeliverable" });
   const rejected = await run({ ...targeted, kind: "undeliverable", code: "codex_login_rejected" });
   assert.match(rejected.summary, /Codex login was rejected.*Ask the operator before you renew it.*Nothing has to be sent again/);
   assert.deepEqual({ ...rejected, summary: plain.summary }, { ...plain, code: "codex_login_rejected" });
+  for (const code of ["unknown_seat", "unknown_harness"]) {
+    const alert = await run({ ...targeted, kind: "undeliverable", code });
+    assert.match(alert.summary, /poller doesn't recognize/);
+    assert.deepEqual({ ...alert, summary: plain.summary }, { ...plain, code });
+  }
   for (const code of ["something_new", { a: 1 }, null]) assert.deepEqual(await run({ ...targeted, kind: "undeliverable", code }), plain);
   assert.equal((await run({ ...targeted, kind: "session_id_changed", code: "codex_login_rejected" })).code, undefined);
 });

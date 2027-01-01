@@ -1,0 +1,104 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 736" width="1200" height="736" role="img" aria-labelledby="t d" font-family="Inter, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+  <title id="t">Seven small tables hold a whole project</title>
+  <desc id="d">Each project has a database of its own, with seven small tables. The team: agents says who's here, and busy or free. reads says how far each one has read. settings says who leads, and where the plan is. What was said: posts has every message, and nobody can change one. offers says whose turn it is to take an open task. Its lines go away once the task is done. The work: tasks says how each task stands now. steps is its history, where lines are only added. The example follows task 12: claude1 posts it for anyone at 2:29 PM, codex gets the offer, claims it at 2:30 and finishes it at 2:38. One level up, there's a short list of all projects.</desc>
+  <defs><marker id="n" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0 10 5 0 10z" fill="#22304a"/></marker></defs>
+  <rect width="1200" height="736" fill="#fff"/>
+  <text x="56" y="64" font-size="36" font-weight="700" fill="#1d2430" text-anchor="start">Seven small tables hold a whole project</text>
+  <text x="56" y="100" font-size="21" font-weight="400" fill="#5a6576" text-anchor="start">Each project has a database of its own.</text>
+  <rect x="867" y="82" width="47" height="24" rx="7" fill="#ffefd9" stroke="#eda53c" stroke-width="1.2"/>
+  <text x="876" y="99" font-size="15" font-weight="600" fill="#7a4d0b" text-anchor="start">#12</text>
+  <text x="925" y="99" font-size="17" font-weight="400" fill="#5a6576" text-anchor="start">Follow one task through it</text>
+  <text x="58" y="156" font-size="19" font-weight="700" fill="#1d2430" text-anchor="start">The team</text>
+  <text x="410" y="156" font-size="19" font-weight="700" fill="#1d2430" text-anchor="start">What was said</text>
+  <text x="842" y="156" font-size="19" font-weight="700" fill="#1d2430" text-anchor="start">The work</text>
+  <rect x="56" y="172" width="304" height="154" rx="12" fill="#fff" stroke="#7fa3d6" stroke-width="2"/>
+  <path d="M57 236V184a11 11 0 0 1 11-11H348a11 11 0 0 1 11 11V236z" fill="#dbe8fb"/>
+  <text data-table="agents" x="74" y="201" font-size="20" font-weight="700" fill="#1f4276" text-anchor="start" font-family="ui-monospace, Consolas, Menlo, monospace">agents</text>
+  <text x="74" y="224" font-size="15.5" font-weight="400" fill="#1f4276" text-anchor="start">Who&#8217;s here, and busy or free</text>
+  <text x="74" y="269" font-size="15.5" font-weight="600" fill="#1d2430" text-anchor="start">claude1</text>
+  <text x="342" y="269" font-size="15.5" font-weight="400" fill="#5a6576" text-anchor="end">busy</text>
+  <path d="M74 282H342" stroke="#e3e9f2" stroke-width="1"/>
+  <text x="74" y="305" font-size="15.5" font-weight="600" fill="#1d2430" text-anchor="start">codex</text>
+  <text x="342" y="305" font-size="15.5" font-weight="400" fill="#5a6576" text-anchor="end">free</text>
+  <rect x="56" y="344" width="304" height="154" rx="12" fill="#fff" stroke="#7fa3d6" stroke-width="2"/>
+  <path d="M57 408V356a11 11 0 0 1 11-11H348a11 11 0 0 1 11 11V408z" fill="#dbe8fb"/>
+  <text data-table="reads" x="74" y="373" font-size="20" font-weight="700" fill="#1f4276" text-anchor="start" font-family="ui-monospace, Consolas, Menlo, monospace">reads</text>
+  <text x="74" y="396" font-size="15.5" font-weight="400" fill="#1f4276" text-anchor="start">How far each one has read</text>
+  <text x="74" y="441" font-size="15.5" font-weight="600" fill="#1d2430" text-anchor="start">claude1</text>
+  <text x="342" y="441" font-size="15.5" font-weight="400" fill="#5a6576" text-anchor="end">up to #13</text>
+  <path d="M74 454H342" stroke="#e3e9f2" stroke-width="1"/>
+  <text x="74" y="477" font-size="15.5" font-weight="600" fill="#1d2430" text-anchor="start">codex</text>
+  <text x="342" y="477" font-size="15.5" font-weight="400" fill="#5a6576" text-anchor="end">up to #12</text>
+  <rect x="56" y="516" width="304" height="118" rx="12" fill="#fff" stroke="#7fa3d6" stroke-width="2"/>
+  <path d="M57 580V528a11 11 0 0 1 11-11H348a11 11 0 0 1 11 11V580z" fill="#dbe8fb"/>
+  <text data-table="settings" x="74" y="545" font-size="20" font-weight="700" fill="#1f4276" text-anchor="start" font-family="ui-monospace, Consolas, Menlo, monospace">settings</text>
+  <text x="74" y="568" font-size="15.5" font-weight="400" fill="#1f4276" text-anchor="start">Who leads, and where the plan is</text>
+  <text x="74" y="613" font-size="15.5" font-weight="600" fill="#1d2430" text-anchor="start">the plan</text>
+  <text x="342" y="613" font-size="15.5" font-weight="400" fill="#5a6576" text-anchor="end">is in #9</text>
+  <rect x="408" y="172" width="384" height="190" rx="12" fill="#fff" stroke="#7fa3d6" stroke-width="2"/>
+  <path d="M409 236V184a11 11 0 0 1 11-11H780a11 11 0 0 1 11 11V236z" fill="#dbe8fb"/>
+  <text data-table="posts" x="426" y="201" font-size="20" font-weight="700" fill="#1f4276" text-anchor="start" font-family="ui-monospace, Consolas, Menlo, monospace">posts</text>
+  <text x="426" y="224" font-size="15.5" font-weight="400" fill="#1f4276" text-anchor="start">Every message. Nobody can change one</text>
+  <text x="426" y="269" font-size="15" font-weight="600" fill="#5a6576" text-anchor="start">#11</text>
+  <text x="482" y="269" font-size="15.5" font-weight="400" fill="#1d2430" text-anchor="start">codex &#8594; all</text>
+  <text x="774" y="269" font-size="15.5" font-weight="400" fill="#5a6576" text-anchor="end">I&#8217;m back</text>
+  <path d="M426 282H774" stroke="#e3e9f2" stroke-width="1"/>
+  <rect x="417" y="288" width="47" height="24" rx="7" fill="#ffefd9" stroke="#eda53c" stroke-width="1.2"/>
+  <text x="426" y="305" font-size="15" font-weight="600" fill="#7a4d0b" text-anchor="start">#12</text>
+  <text x="482" y="305" font-size="15.5" font-weight="400" fill="#1d2430" text-anchor="start">claude1 &#8594; any</text>
+  <text x="774" y="305" font-size="15.5" font-weight="400" fill="#5a6576" text-anchor="end">Add a sign-in page</text>
+  <path d="M426 318H774" stroke="#e3e9f2" stroke-width="1"/>
+  <text x="426" y="341" font-size="15" font-weight="600" fill="#5a6576" text-anchor="start">#13</text>
+  <text x="482" y="341" font-size="15.5" font-weight="400" fill="#1d2430" text-anchor="start">codex &#8594; claude1</text>
+  <text x="774" y="341" font-size="15.5" font-weight="400" fill="#5a6576" text-anchor="end">Your #12 is done</text>
+  <rect x="408" y="420" width="384" height="118" rx="12" fill="#fff" stroke="#7fa3d6" stroke-width="2"/>
+  <path d="M409 484V432a11 11 0 0 1 11-11H780a11 11 0 0 1 11 11V484z" fill="#dbe8fb"/>
+  <text data-table="offers" x="426" y="449" font-size="20" font-weight="700" fill="#1f4276" text-anchor="start" font-family="ui-monospace, Consolas, Menlo, monospace">offers</text>
+  <text x="426" y="472" font-size="15.5" font-weight="400" fill="#1f4276" text-anchor="start">Whose turn it is, until the task is done</text>
+  <rect x="417" y="500" width="47" height="24" rx="7" fill="#ffefd9" stroke="#eda53c" stroke-width="1.2"/>
+  <text x="426" y="517" font-size="15" font-weight="600" fill="#7a4d0b" text-anchor="start">#12</text>
+  <text x="482" y="517" font-size="15.5" font-weight="600" fill="#1d2430" text-anchor="start">codex</text>
+  <text x="774" y="517" font-size="15.5" font-weight="400" fill="#5a6576" text-anchor="end">until 2:31 PM</text>
+  <text x="774" y="449" font-size="15.5" font-weight="600" fill="#1f4276" text-anchor="end">at 2:29 PM</text>
+  <rect x="840" y="172" width="304" height="218" rx="12" fill="#fff" stroke="#7fa3d6" stroke-width="2"/>
+  <path d="M841 236V184a11 11 0 0 1 11-11H1132a11 11 0 0 1 11 11V236z" fill="#dbe8fb"/>
+  <text data-table="tasks" x="858" y="201" font-size="20" font-weight="700" fill="#1f4276" text-anchor="start" font-family="ui-monospace, Consolas, Menlo, monospace">tasks</text>
+  <text x="858" y="224" font-size="15.5" font-weight="400" fill="#1f4276" text-anchor="start">How each task stands now</text>
+  <rect x="849" y="252" width="47" height="24" rx="7" fill="#ffefd9" stroke="#eda53c" stroke-width="1.2"/>
+  <text x="858" y="269" font-size="15" font-weight="600" fill="#7a4d0b" text-anchor="start">#12</text>
+  <text x="914" y="269" font-size="15.5" font-weight="600" fill="#1d2430" text-anchor="start">Add a sign-in page</text>
+  <path d="M858 280H1126" stroke="#e3e9f2" stroke-width="1"/>
+  <text x="858" y="303" font-size="15.5" font-weight="400" fill="#1d2430" text-anchor="start">given by</text>
+  <text x="1126" y="303" font-size="15.5" font-weight="400" fill="#5a6576" text-anchor="end">claude1</text>
+  <path d="M858 314H1126" stroke="#e3e9f2" stroke-width="1"/>
+  <text x="858" y="337" font-size="15.5" font-weight="400" fill="#1d2430" text-anchor="start">taken by</text>
+  <text x="1126" y="337" font-size="15.5" font-weight="400" fill="#5a6576" text-anchor="end">codex</text>
+  <path d="M858 348H1126" stroke="#e3e9f2" stroke-width="1"/>
+  <text x="858" y="371" font-size="15.5" font-weight="400" fill="#1d2430" text-anchor="start">state</text>
+  <text x="1126" y="371" font-size="15.5" font-weight="400" fill="#5a6576" text-anchor="end">done</text>
+  <rect x="840" y="448" width="304" height="184" rx="12" fill="#fff" stroke="#7fa3d6" stroke-width="2"/>
+  <path d="M841 512V460a11 11 0 0 1 11-11H1132a11 11 0 0 1 11 11V512z" fill="#dbe8fb"/>
+  <text data-table="steps" x="858" y="477" font-size="20" font-weight="700" fill="#1f4276" text-anchor="start" font-family="ui-monospace, Consolas, Menlo, monospace">steps</text>
+  <text x="858" y="500" font-size="15.5" font-weight="400" fill="#1f4276" text-anchor="start">Its history. Lines are only added</text>
+  <text x="858" y="545" font-size="15" font-weight="600" fill="#5a6576" text-anchor="start">2:29 PM</text>
+  <text x="932" y="545" font-size="15.5" font-weight="600" fill="#1d2430" text-anchor="start">given</text>
+  <text x="1126" y="545" font-size="15.5" font-weight="400" fill="#5a6576" text-anchor="end">by claude1</text>
+  <path d="M858 556H1126" stroke="#e3e9f2" stroke-width="1"/>
+  <text x="858" y="579" font-size="15" font-weight="600" fill="#5a6576" text-anchor="start">2:30 PM</text>
+  <text x="932" y="579" font-size="15.5" font-weight="600" fill="#1d2430" text-anchor="start">claimed</text>
+  <text x="1126" y="579" font-size="15.5" font-weight="400" fill="#5a6576" text-anchor="end">by codex</text>
+  <path d="M858 590H1126" stroke="#e3e9f2" stroke-width="1"/>
+  <text x="858" y="613" font-size="15" font-weight="600" fill="#5a6576" text-anchor="start">2:38 PM</text>
+  <text x="932" y="613" font-size="15.5" font-weight="600" fill="#1d2430" text-anchor="start">finished</text>
+  <text x="1126" y="613" font-size="15.5" font-weight="400" fill="#5a6576" text-anchor="end">by codex</text>
+  <path d="M794 301H834" stroke="#22304a" stroke-width="2.6" fill="none" marker-end="url(#n)"/>
+  <path d="M600 365V414" stroke="#22304a" stroke-width="2.6" fill="none" marker-end="url(#n)"/>
+  <path d="M992 393V442" stroke="#22304a" stroke-width="2.6" fill="none" marker-end="url(#n)"/>
+  <text x="614" y="397" font-size="15.5" font-weight="600" fill="#5a6576" text-anchor="start">first: who&#8217;s free?</text>
+  <text x="1006" y="425" font-size="15.5" font-weight="600" fill="#5a6576" text-anchor="start">what happened?</text>
+  <rect x="408" y="558" width="384" height="76" rx="12" fill="#f7f9fc" stroke="#c9d1dd" stroke-width="1.5" stroke-dasharray="6 5"/>
+  <text x="426" y="591.0" font-size="16.5" font-weight="700" fill="#1d2430" text-anchor="start">One level up: all your projects</text>
+  <text x="426" y="616.0" font-size="15.5" font-weight="400" fill="#5a6576" text-anchor="start">Their names, repositories and last overviews</text>
+  <rect x="56" y="654" width="1088" height="54" rx="14" fill="#22304a" stroke="#22304a" stroke-width="0"/>
+  <text x="600" y="688" font-size="18.5" font-weight="600" fill="#fff" text-anchor="middle">What was said stays as it was. Only the task moves on, and its steps show how.</text>
+</svg>

@@ -10,6 +10,7 @@ import { validProject, validZone } from "../src/rules.mjs";
 import { validCursorAgentId, validSession } from "../src/sessions.mjs";
 import { formatSafeError, loadConfig, parseEnvText, runCli } from "./cos-board.mjs";
 import { loadPrivateConfig } from "./private-config.mjs";
+import { KEYS, VALUES_FILE } from "./project-values.mjs";
 import { onSeatHost, SAFE_WORD, seatHostAgentsFile } from "./seat-host.mjs";
 
 const SEATS = {
@@ -21,7 +22,7 @@ const SEATS = {
 // The options of swarm-start.sh that this command passes on. --env is missing on purpose, because it
 // could name another zone's Codex environment.
 const SETTINGS = ["claude-model", "claude-effort", "claude-permission-mode", "claude1-environment", "claude2-environment", "model", "effort", "cursor-model", "cursor-param"];
-const STATUS_LINE = /^(claude1|claude2|codex|cursor) ([A-Za-z0-9][A-Za-z0-9:_-]{0,199})((?: --(?:model|effort|permission-mode|environment|env|param) [A-Za-z0-9_.:/@=,+[\]-]+)*) ?$/;
+const STATUS_LINE = /^(claude1|claude2|codex|cursor) ([A-Za-z0-9][A-Za-z0-9:_-]{0,199})((?: --(?:model|effort|permission-mode|environment|env|param) [A-Za-z0-9_.:/@=,+~[\]-]+)*) ?$/;
 // Why swarm-start.sh can stop. Its output can come from another computer, so only these texts are shown.
 const REASONS = [
   ["Another launch", "Another launch for this project is still running."],
@@ -30,8 +31,16 @@ const REASONS = [
   ["Cannot read the launch record", "It can't read a launch record."],
   ["The copy of the project", "The copy of the project arrived incomplete or has unexpected files."],
   ["Existing repository clone failed", "The repository can't be read from GitHub. Check its name and the GitHub token."],
+  ...["BOARD.md", ".board/BOARD.md", VALUES_FILE].flatMap(file => [
+    ["Expected a regular, non-symlink " + file, `${file} on GitHub is missing or not a normal file.`],
+    [file + " is empty", `${file} on GitHub is empty.`],
+    [file + " still has values", `${file} on GitHub still has values, but they belong in ${VALUES_FILE} now, and only there.`],
+  ]),
+  [VALUES_FILE + " is not valid JSON", `${VALUES_FILE} on GitHub is not valid JSON in UTF-8. Look for a comma or a quotation mark that is missing or too much.`],
+  ...KEYS.flatMap(key => ["has no", "has an invalid", "has a different", "needs"].map(what => [`${VALUES_FILE} ${what} ${key}`,
+    `${VALUES_FILE} on GitHub ${{ "has a different": `has a different ${key} than this launch`, needs: `needs ${key} exactly once, written just like that` }[what] ?? `${what} ${key}`}.`])),
+  [".board/BOARD.md still has the placeholder", ".board/BOARD.md on GitHub still has a placeholder."],
   ["BOARD.md", "BOARD.md on GitHub is not filled in, or doesn't fit this zone, project, repository or connector."],
-  ["Expected a regular", "BOARD.md on GitHub is missing or not a normal file."],
   ["Invalid launch options", "It doesn't accept the settings for an agent."],
   ["No cloud environment", "No cloud environment is set for a Claude account. Put its ID into seat_defaults in private/config.json."],
   ["The --c", "A setting belongs to an agent that isn't started."],
@@ -41,14 +50,18 @@ const REASONS = [
   ["Invalid private config file", "Its private/config.json is invalid."],
   ["Usage:", "Its scripts are older than this one. Update them."],
 ];
+// Both computers have to know the same places of a project's files and the same answer. A change to either gets a new number.
+const PLAN = "plan=3 running=";
+// This computer has just read the same files of the same commit, so the other one is older if it misses something in them.
+const OLDER = /^(?:BOARD\.md has no |Expected a regular)/m;
 const NEEDS = /\b(?:git|gh|tmux|claude|codex|python3|flock|node|[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)\b/g;
 const LAUNCH_SECONDS = 480;
 const minutes = count => count * 60_000;
 const sleep = ms => new Promise(done => { setTimeout(done, ms); });
 
-const USAGE = `Usage: swarm-launch.mjs --zone ZONE --project-id ID --repo OWNER/NAME [--replace SEAT=LAST]... [--confirm ID]
+const USAGE = `Usage: swarm-launch.mjs --zone ZONE --project-id ID --repo OWNER/NAME [--seats LIST | --replace SEAT=LAST ...] [--confirm ID]
 Without --confirm, it shows the plan and starts nothing. --confirm needs the exact project ID.
-Without --replace, it starts all four agents of a project that was never launched.
+For a first launch, list the agents separated by commas. The default is --seats ${Object.keys(SEATS).join(",")}.
 --replace starts only the named agents again. LAST is what the plan shows for the agent.
 Settings: [--${SETTINGS.join(" VALUE] [--")} VALUE]
 Exit codes: 0 ready or started, 1 refused or failed, 2 wrong options, 3 an agent waits for a person, 4 nothing to start`;
@@ -63,7 +76,7 @@ function readOptions() {
   let options;
   try {
     options = parseArgs({ options: {
-      zone: text, "project-id": text, repo: text, confirm: text, replace: list,
+      zone: text, "project-id": text, repo: text, confirm: text, seats: list, replace: list,
       ...Object.fromEntries(SETTINGS.map(name => [name, list])),
     } }).values;
   } catch {
@@ -71,20 +84,23 @@ function readOptions() {
   }
   const { zone, "project-id": project, repo, confirm } = options;
   const replace = new Map(options.replace.map(entry => entry.split(/=(.*)/s, 2)));
+  const seats = options.seats[0]?.split(",") ?? [];
   const settings = SETTINGS.flatMap(name => options[name].flatMap(value => ["--" + name, value]));
   if (!validZone(zone) || !validProject(project)
     || !/^[A-Za-z0-9][A-Za-z0-9-]*\/([A-Za-z0-9_][A-Za-z0-9._-]*(?<!\.git)|\.github(-private)?)$/.test(repo ?? "")
     || (confirm !== undefined && confirm !== project) || replace.size !== options.replace.length
+    || options.seats.length > 1 || (seats.length && replace.size)
+    || new Set(seats).size !== seats.length || !seats.every(seat => Object.hasOwn(SEATS, seat))
     || ![...replace].every(([seat, last]) => Object.hasOwn(SEATS, seat) && last)
     || !settings.every(word => SAFE_WORD.test(word))) fail(USAGE, 2);
-  return { zone, project, repo, confirmed: confirm !== undefined, replace, settings };
+  return { zone, project, repo, confirmed: confirm !== undefined, seats, replace, settings };
 }
 
 // The result counts even if nobody reads the output anymore, and closing the terminal doesn't stop a launch.
 for (const stream of [process.stdout, process.stderr]) stream.on("error", () => {});
 process.on("SIGHUP", () => {});
 
-const { zone, project, repo, confirmed, replace, settings } = readOptions();
+const { zone, project, repo, confirmed, seats, replace, settings } = readOptions();
 const deadline = Date.now() + minutes(12);
 
 // Read the zone's own file as data. A variable left over from another zone must not choose a board or an account.
@@ -104,7 +120,7 @@ const env = { ...process.env };
 for (const name of ["CLAUDE_CONFIG_DIR_ACCT1", "CLAUDE_CONFIG_DIR_ACCT2", "CODEX_HOME", "CODEX_CLOUD_ENV_ID", "CURSOR_API_KEY",
   "CURSOR_API_BASE_URL", "CURSOR_AGENTS_FILE"]) delete env[name];
 Object.assign(env, parseEnvText(zoneFile), { BOARD_URL: origin, TRUST_ZONE: zone, CONNECTOR_NAME: connector });
-for (const name of ["TOKEN_ADMIN", "TOKEN_COS", "TOKEN_POLLER", "COS_WEBHOOK_SECRET", "BOARD_ENV_FILE"]) delete env[name];
+for (const name of ["TOKEN_ADMIN", "TOKEN_COS", "TOKEN_POLLER", "TOKEN_VIEWER", "COS_WEBHOOK_SECRET", "BOARD_ENV_FILE"]) delete env[name];
 
 // The only folder that this command deletes. The project has its own folder in it, because the
 // repository can have any name.
@@ -173,22 +189,25 @@ async function board(...command) {
 }
 
 const same = (a, b) => a.toLowerCase() === b.toLowerCase();
-const wanted = Object.keys(SEATS).filter(seat => !replace.size || replace.has(seat));
+const wanted = Object.keys(SEATS).filter(seat => replace.size ? replace.has(seat) : !seats.length || seats.includes(seat));
+const skipped = Object.keys(SEATS).filter(seat => !wanted.includes(seat));
 
 // What the launch records and the board know about each agent. Returns a reason if one can't be read.
 async function look() {
   const reply = await board("agents", project);
   if (!Array.isArray(reply?.agents)) return "The board can't be read.";
   const answer = await startSeats("--check", ...wanted.flatMap(seat => SEATS[seat].start), ...settings);
+  const otherVersion = `${place} has another version of these scripts. Update both.`;
+  if (seatHost && answer.status !== 0 && OLDER.test(answer.stderr)) return otherVersion;
   if (answer.status !== 0) return `${place} isn't ready. ${reason(answer)}`;
   const [running, ...lines] = answer.stdout.split("\n").filter(Boolean);
   const found = lines.map(line => STATUS_LINE.exec(line));
-  if (!running?.startsWith("plan=2 ")) return `${place} has another version of these scripts. Update both.`;
-  if (!/^plan=2 running=(true|false)$/.test(running) || found.length !== wanted.length || !found.every((match, i) => match?.[1] === wanted[i])) {
+  if (!running?.startsWith(PLAN)) return otherVersion;
+  if (!["true", "false"].includes(running.slice(PLAN.length)) || found.length !== wanted.length || !found.every((match, i) => match?.[1] === wanted[i])) {
     return `${place} gave an unexpected answer.`;
   }
   return {
-    running: running === "plan=2 running=true",
+    running: running === PLAN + "true",
     cos: reply.agents.some(agent => agent.agent_id === "cos"),
     seats: found.map(([, seat, last, used]) => ({ seat, last, used: used.trim(), ...registration(reply.agents, seat) })),
   };
@@ -255,14 +274,15 @@ function showSeats(seats, withSettings) {
   }
 }
 
-function showReplace(seats) {
+function showReplace(agents) {
+  if (seats.length) console.log("Remove --seats and its list before using --replace. Run the plan without --confirm first.");
   const show = (entries, ...text) => {
     if (entries.length) console.log([...text, ...entries.map(entry => `  --replace ${entry.seat}=${lastText(entry)}`)].join("\n"));
   };
-  show(seats.filter(entry => !registered(entry)),
+  show(agents.filter(entry => !registered(entry)),
     "To start one of these agents again, a person first has to make sure that no session is left from its last launch.",
-    `Look in the agent's account for a session whose title names the project and the agent, such as "${project} ${seats[0].seat}". Then add:`);
-  show(seats.filter(registered), "These agents are on the board, so leave them alone. Only if a person knows that a session is gone, replace it with:");
+    `Look in the agent's account for a session whose title names the project and the agent, such as "${project} ${agents[0].seat}". Then add:`);
+  show(agents.filter(registered), "These agents are on the board, so leave them alone. Only if a person knows that a session is gone, replace it with:");
 }
 
 // Whether there's text under a heading with the word "Goal", or under a smaller heading below it.
@@ -303,6 +323,7 @@ if (typeof before === "string") fail(before);
 console.log(`Zone: ${zone}\nProject: ${project}\nRepository: https://github.com/${repo}\nCommit: ${commit} (the newest on GitHub)`);
 console.log(`Agents start on: ${seatHost ? "the seat host" : "this computer"}\nAgents:`);
 showSeats(before.seats, true);
+if (seats.length && skipped.length) console.log(`Not starting: ${skipped.join(", ")}`);
 if (!before.cos) console.log(`cos isn't registered. Register it with: node scripts/cos-board.mjs --zone ${zone} register ${project}`);
 if (before.running) fail("A launch for this project is still running. Show the plan again in a few minutes.");
 
@@ -316,7 +337,7 @@ if (replace.size) {
   const missing = before.seats.filter(entry => !registered(entry));
   missing.map(nextStep).filter(Boolean).forEach(text => console.log(text));
   showReplace(before.seats);
-  if (!missing.length) fail("All four agents are on the board. Nothing was started.", 4);
+  if (!missing.length) fail(`All ${skipped.length ? "selected" : "four"} agents are on the board. Nothing was started.`, 4);
   fail("Refused: this project was launched before. Nothing was started.", missing.every(nextStep) ? 3 : 1);
 }
 if (before.seats.every(entry => lastText(entry) === "none")) {
