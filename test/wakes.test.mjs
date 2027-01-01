@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { describe, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
+import { version } from "../src/releases.ts";
 import { localWorker } from "./worker.mjs";
 
 // The zone keeps what each board last said to the poll, and answers with that (keep). With ask, a poll asks every
@@ -379,7 +380,7 @@ describe("the wakes that a zone keeps", { concurrency: 3 }, () => {
     const { id } = await q.post("claude1", "any");
     const claim = await q.act("codex", id, "claim", { lease_seconds: 3600 });
     await q.settle();
-    await q.board("exec", `UPDATE posts SET lease_expires_at = lease_expires_at - 5000 WHERE id = ${id}`);
+    await q.board("exec", `UPDATE tasks SET lease_expires_at = lease_expires_at - 5000 WHERE id = ${id}`);
     await regular();
     assert.deepEqual(await counts(), { missed: 1, different: 2, last_at: now() });
 
@@ -768,6 +769,60 @@ describe("the wakes that a zone keeps", { concurrency: 3 }, () => {
     assert.deepEqual(wakes((await poll(keep, 1)).poll), []);
   });
 
+  test("after an update, each quiet board reports once by itself, and says which version wrote the report", async t => {
+    const { create, zone, poll, tick, request } = await start(t);
+    const [q, other] = [await create("q"), await create("other")];
+    await q.post("claude1", "codex", { kind: "task" });
+    await q.settle();
+    const seen = async () => Object.fromEntries((await request("viewer", "/api/overview")).projects.map(p => [p.project_id, [p.overview?.version, p.overview?.open_total, p.reported_at]]));
+    const before = await seen();
+    assert.deepEqual([before.q.slice(0, 2), before.other.slice(0, 2)], [[version, 1], [version, 0]]);
+    const round = async () => { await tick(minute); await poll(keep, 2); for (const project of [q, other]) await project.settle(); return seen(); };
+    assert.deepEqual(await round(), before, "without an update, a quiet board has nothing to say");
+    // The reports are from a version that doesn't say who it is and one that does, and both had lost the task.
+    for (const [by, id] of [["json_remove(overview, '$.version')", "q"], ["json_set(overview, '$.version', '1.9.9')", "other"]]) {
+      await zone("exec", `UPDATE projects SET overview = json_set(${by}, '$.open_total', 7) WHERE project_id = '${id}'`);
+    }
+    const after = await round();
+    assert.deepEqual([after.q.slice(0, 2), after.other.slice(0, 2)], [[version, 1], [version, 0]]);
+    for (const id of ["q", "other"]) assert.ok(after[id][2] > before[id][2], id);
+    assert.deepEqual(await round(), after, "once is enough");
+    // A report that couldn't be read isn't sent again with every question.
+    await zone("exec", "UPDATE projects SET overview = NULL WHERE project_id = 'q'");
+    const revision = (await q.row()).overview_revision;
+    await round();
+    assert.equal((await q.row()).overview_revision, revision);
+    assert.deepEqual([(await q.check()).missed, (await q.check()).different], [0, 0]);
+  });
+
+  test("while old and new parts run side by side, no board is asked for the same report again and again", async t => {
+    const { create, zone, poll, tick, request } = await start(t);
+    const q = await create("q");
+    await q.post("claude1", "codex", { kind: "task" });
+    await q.settle();
+    // How often the board has reported in five minutes, and what the last report says.
+    const five = async () => {
+      const { overview_revision: before } = await q.row();
+      for (let i = 0; i < 5; i++) { await tick(minute); await poll(keep, 1); await q.settle(); }
+      const { projects: [{ overview }] } = await request("viewer", "/api/overview");
+      return [(await q.row()).overview_revision - before, overview.version, overview.open_total];
+    };
+    assert.deepEqual(await five(), [0, version, 1]);
+    // First the zone is new and the board old, and then the other way round. In between, somebody posts something.
+    for (const [part, set] of [["board", on => q.board("beforeVersions", on)], ["zone", on => zone("beforeVersions", on)]]) {
+      await set(true);
+      await q.beat("codex", "busy");
+      await q.settle();
+      assert.deepEqual(await five(), [0, undefined, 1], `an old ${part}`);
+      await set(false);
+      assert.deepEqual(await five(), [1, version, 1], `the ${part} is updated, too`);
+    }
+    // An old report that was on its way for a long time doesn't replace the new one.
+    const { board_name, overview_revision: revision } = await q.row();
+    await zone("report", board_name, { revision: revision - 1, newest: 1 }, { agents: [], open_total: 9 }, null);
+    assert.deepEqual(await five(), [0, version, 1]);
+  });
+
   test("an answer that is too big or isn't what it should be is never kept", async t => {
     const { create, zone, poll, tick } = await start(t);
     const q = await create("q");
@@ -792,7 +847,8 @@ describe("the wakes that a zone keeps", { concurrency: 3 }, () => {
 
     const big = await create("big");
     await big.board("exec", `WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM seq WHERE i < 1500)
-      INSERT INTO posts (author, "to", body, kind, status, created_at, updated_at) SELECT 'codex', 'any', 'x', 'note', 'open', ${start0}, ${start0} FROM seq`);
+      INSERT INTO posts (author, "to", body, kind, status, created_at, updated_at) SELECT 'codex', 'any', 'x', 'note', 'open', ${start0}, ${start0} FROM seq;
+      INSERT INTO tasks (id, giver, holder, kind, told_in, given_at, news_at) SELECT id, author, "to", kind, id, created_at, created_at FROM posts`);
     await big.beat("codex", "busy");
     await big.settle();
     const { poll: answer } = await poll(keep, 2);

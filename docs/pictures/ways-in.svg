@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 800" width="1200" height="800" font-family="Inter, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif"><title>How does every agent find the same rules?</title><desc>Claude loads two files by itself: your CLAUDE.md, if you have one, and .claude/rules/board.md, which every project gets. Both count the same. Grok Build, which was called Cursor, loads .cursor/rules/board.mdc, which every project gets, too. Codex and bots start with AGENTS.md. It has your rules and one line of ours. All three ways lead to the folder .board.</desc><defs><marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#5a6576"/></marker></defs><rect width="1200" height="800" fill="#fff"/>
+<text x="56" y="66" font-size="36" font-weight="700" fill="#1d2430" text-anchor="start">How does every agent find the same rules?</text>
+<text x="56" y="101" font-size="20" font-weight="400" fill="#5a6576" text-anchor="start">Three ways in, one folder. And your own rules stay yours</text>
+<rect x="56" y="146" width="196" height="234" rx="16" fill="#22304a" stroke="none" stroke-width="0"/>
+<text x="154" y="259.0" font-size="21" font-weight="700" fill="#fff" text-anchor="middle">Claude</text>
+<text x="154" y="285.0" font-size="15.5" font-weight="400" fill="#d6deea" text-anchor="middle">loads both by itself</text>
+<rect x="56" y="430" width="196" height="96" rx="16" fill="#22304a" stroke="none" stroke-width="0"/>
+<text x="154" y="474.0" font-size="21" font-weight="700" fill="#fff" text-anchor="middle">Grok Build</text>
+<text x="154" y="500.0" font-size="15.5" font-weight="400" fill="#d6deea" text-anchor="middle">reads AGENTS.md, too</text>
+<rect x="56" y="568" width="196" height="96" rx="16" fill="#22304a" stroke="none" stroke-width="0"/>
+<text x="154" y="612.0" font-size="21" font-weight="700" fill="#fff" text-anchor="middle">All others</text>
+<text x="154" y="638.0" font-size="15.5" font-weight="400" fill="#d6deea" text-anchor="middle">Codex, bots</text>
+<rect x="300" y="146" width="476" height="96" rx="12" fill="#fff" stroke="#d3dbe7" stroke-width="1.5"/>
+<text x="320" y="177" font-size="19" font-weight="700" fill="#1d2430" text-anchor="start">CLAUDE.md</text>
+<rect x="320" y="190" width="436" height="38" rx="9" fill="#ffefd9" stroke="none" stroke-width="0"/>
+<text x="334" y="215" font-size="16.5" font-weight="600" fill="#7a4d0b" text-anchor="start">your rules for Claude, if you want any</text>
+<text x="538" y="268" font-size="15.5" font-weight="600" fill="#5a6576" text-anchor="middle">both count the same</text>
+<rect x="300" y="284" width="476" height="96" rx="12" fill="#fff" stroke="#d3dbe7" stroke-width="1.5"/>
+<text x="320" y="315" font-size="19" font-weight="700" fill="#1d2430" text-anchor="start">.claude/rules/board.md</text>
+<rect x="320" y="328" width="436" height="38" rx="9" fill="#dbe8fb" stroke="none" stroke-width="0"/>
+<text x="334" y="353" font-size="16.5" font-weight="600" fill="#1f4276" text-anchor="start">one line of ours, in every project</text>
+<rect x="300" y="430" width="476" height="96" rx="12" fill="#fff" stroke="#d3dbe7" stroke-width="1.5"/>
+<text x="320" y="461" font-size="19" font-weight="700" fill="#1d2430" text-anchor="start">.cursor/rules/board.mdc</text>
+<rect x="320" y="474" width="436" height="38" rx="9" fill="#dbe8fb" stroke="none" stroke-width="0"/>
+<text x="334" y="499" font-size="16.5" font-weight="600" fill="#1f4276" text-anchor="start">one line of ours, in every project</text>
+<rect x="300" y="568" width="476" height="96" rx="12" fill="#fff" stroke="#d3dbe7" stroke-width="1.5"/>
+<text x="320" y="599" font-size="19" font-weight="700" fill="#1d2430" text-anchor="start">AGENTS.md</text>
+<rect x="320" y="612" width="212" height="38" rx="9" fill="#ffefd9" stroke="none" stroke-width="0"/>
+<text x="334" y="637" font-size="16.5" font-weight="600" fill="#7a4d0b" text-anchor="start">your rules for all</text>
+<rect x="544" y="612" width="212" height="38" rx="9" fill="#dbe8fb" stroke="none" stroke-width="0"/>
+<text x="558" y="637" font-size="16.5" font-weight="600" fill="#1f4276" text-anchor="start">+ one line of ours</text>
+<path d="M252 194L292 194" stroke="#5a6576" stroke-width="2.5" fill="none" marker-end="url(#a)"/>
+<path d="M252 332L292 332" stroke="#5a6576" stroke-width="2.5" fill="none" marker-end="url(#a)"/>
+<path d="M252 478L292 478" stroke="#5a6576" stroke-width="2.5" fill="none" marker-end="url(#a)"/>
+<path d="M252 616L292 616" stroke="#5a6576" stroke-width="2.5" fill="none" marker-end="url(#a)"/>
+<rect x="860" y="284" width="284" height="380" rx="16" fill="#fff" stroke="#1f4276" stroke-width="3"/>
+<text x="1002" y="334" font-size="24" font-weight="700" fill="#1f4276" text-anchor="middle">.board/</text>
+<rect x="884" y="366" width="236" height="52" rx="9" fill="#dbe8fb" stroke="none" stroke-width="0"/>
+<text x="1002" y="398" font-size="16.5" font-weight="600" fill="#1f4276" text-anchor="middle">more rules for Claude</text>
+<rect x="884" y="456" width="236" height="52" rx="9" fill="#dbe8fb" stroke="none" stroke-width="0"/>
+<text x="1002" y="488" font-size="15.5" font-weight="600" fill="#1f4276" text-anchor="middle">BOARD.md, for everyone</text>
+<rect x="884" y="546" width="236" height="52" rx="9" fill="#dbe8fb" stroke="none" stroke-width="0"/>
+<text x="1002" y="578" font-size="16.5" font-weight="600" fill="#1f4276" text-anchor="middle">the scripts</text>
+<path d="M776 332L850 332" stroke="#5a6576" stroke-width="2.5" fill="none" marker-end="url(#a)"/>
+<path d="M776 478L850 478" stroke="#5a6576" stroke-width="2.5" fill="none" marker-end="url(#a)"/>
+<path d="M776 616L850 616" stroke="#5a6576" stroke-width="2.5" fill="none" marker-end="url(#a)"/>
+<rect x="56" y="710" width="1088" height="58" rx="14" fill="#22304a" stroke="none" stroke-width="0"/>
+<text x="600" y="747" font-size="20" font-weight="600" fill="#fff" text-anchor="middle">With or without a CLAUDE.md, every agent ends up at the same rules.</text>
+</svg>

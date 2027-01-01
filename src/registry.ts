@@ -1,12 +1,14 @@
 import { DurableObject } from "cloudflare:workers";
 import { error, inTime, overviewSchema, reply, type Env, type Overview, type Project, type Reply, type Wakes } from "./contract";
 import type { ProjectBoard } from "./board";
+import type { Bot } from "./rules.mjs";
 import { count, counted, keepable, mistake, newer, read, reason, same, stored } from "./wakes";
 
 const projectColumns = "project_id, name, repo, description, status, created_at, archived_at";
 
 // How far the registry knows a board: the board's own count of changes, its newest post, and the time.
-export type Reported = { revision: number; newest: number; reported_at: number };
+// And which version wrote that report: an empty text if it doesn't say, and null if there's no report that can be read.
+export type Reported = { revision: number; newest: number; reported_at: number; version: string | null };
 
 type Active = { project_id: string; board_name: string; wakes: string | null; checked_at: number } & Reported;
 
@@ -34,6 +36,12 @@ export class ProjectRegistry extends DurableObject<Env> {
         checked_at INTEGER,
         wakes_check TEXT
       )
+    `);
+    // What the zone refused its bots. The one log that a bot can't change.
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS refused (
+        agent_id TEXT PRIMARY KEY, since INTEGER NOT NULL, last_at INTEGER NOT NULL, count INTEGER NOT NULL
+      ) WITHOUT ROWID
     `);
     // Existing projects keep their original board, named after the project ID.
     const columns = this.sql.exec<{ name: string }>("PRAGMA table_info(projects)").toArray();
@@ -121,6 +129,7 @@ export class ProjectRegistry extends DurableObject<Env> {
     return this.sql.exec<Active>(`
       SELECT project_id, COALESCE(board_name, project_id) AS board_name, COALESCE(overview_revision, 0) AS revision,
         COALESCE(overview_post, 0) AS newest, COALESCE(overview_at, 0) AS reported_at,
+        iif(overview IS NULL, NULL, COALESCE(json_extract(overview, '$.version'), '')) AS version,
         wakes, COALESCE(checked_at, 0) AS checked_at
       FROM projects WHERE status = 'active' ORDER BY project_id
     `).toArray().map(board => ({ ...board, archiving: this.changes.has(board.project_id) }));
@@ -147,12 +156,12 @@ export class ProjectRegistry extends DurableObject<Env> {
     // The archive may have stalled the board itself. Report it as unavailable
     // so the poller keeps its retry history if the archive fails.
     if (archiving) return null;
-    const { project_id, board_name, revision, newest, reported_at } = board;
+    const { project_id, board_name, revision, newest, reported_at, version } = board;
     const kept = stored(board), why = reason(kept, board.checked_at, Date.now());
     if (kept && !why) return kept;
     let answer;
     try {
-      answer = await inTime(this.env.BOARD.getByName(board_name).pending(project_id, { revision, newest, reported_at }) as unknown as Promise<ReturnType<ProjectBoard["pending"]>>);
+      answer = await inTime(this.env.BOARD.getByName(board_name).pending(project_id, { revision, newest, reported_at, version }) as unknown as Promise<ReturnType<ProjectBoard["pending"]>>);
     } catch {
       return null;
     }
@@ -184,7 +193,7 @@ export class ProjectRegistry extends DurableObject<Env> {
 
   // Only a newer report of exactly this active board counts. So the order of two reports doesn't matter,
   // and a late one can't bring a deleted project back or reach a new project with the same ID.
-  report(board_name: string, { revision, newest }: Omit<Reported, "reported_at">, overview: Overview, wakes?: Wakes) {
+  report(board_name: string, { revision, newest }: Omit<Reported, "reported_at" | "version">, overview: Overview, wakes?: Wakes) {
     const project_id = board_name.split(":")[0]!, now = Date.now();
     const row = this.sql.exec<Pick<Active, "wakes" | "revision">>(`
       SELECT COALESCE(overview_revision, 0) AS revision, wakes FROM projects
@@ -206,14 +215,24 @@ export class ProjectRegistry extends DurableObject<Env> {
     `, ahead, data ? JSON.stringify(data) : null, revision, newest, now, text, project_id, Math.min(now, told?.at ?? now));
   }
 
+  // After a quiet day, the count begins again.
+  refuse(bot: Bot, count: number) {
+    const now = Date.now(), dayAgo = now - 24 * 60 * 60_000;
+    this.sql.exec(`
+      INSERT INTO refused VALUES (?1, ?2, ?2, ?3) ON CONFLICT DO UPDATE SET last_at = ?2,
+        since = iif(last_at < ?4, ?2, since), count = iif(last_at < ?4, 0, count) + ?3
+    `, bot, now, count, dayAgo);
+  }
+
   // An archived board refuses every post, so nobody could close what it last reported as open.
   overview() {
-    return this.sql.exec<{ project_id: string; name: string; repo: string | null; status: string; reported_at: number | null; overview: string | null; checked_at: number | null; wakes_check: string | null }>(
+    const refused = this.sql.exec<{ agent_id: Bot; since: number; last_at: number; count: number }>("SELECT * FROM refused ORDER BY agent_id").toArray();
+    return { refused, projects: this.sql.exec<{ project_id: string; name: string; repo: string | null; status: string; reported_at: number | null; overview: string | null; checked_at: number | null; wakes_check: string | null }>(
       "SELECT project_id, name, repo, status, overview_at AS reported_at, overview, checked_at, wakes_check FROM projects ORDER BY project_id"
     ).toArray().map(({ overview, reported_at, checked_at, wakes_check, ...project }) => project.status === "active" ? {
       ...project, reported_at, overview: overview === null ? null : JSON.parse(overview) as Overview,
       wakes_check: { checked_at, ...counted(wakes_check) },
-    } : project);
+    } : project) };
   }
 
   lookup(id: string) {

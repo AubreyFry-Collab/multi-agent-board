@@ -1,25 +1,28 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import {
-  cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync,
-  readlinkSync, statSync, symlinkSync, writeFileSync,
+  existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync,
+  readlinkSync, symlinkSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { test } from "node:test";
+import { checksum, factory, oldBoard, oldProject } from "./old-project.mjs";
 
 const installer = resolve("scripts/install-board.py");
 const manifest = ".board/manifest.json";
 const settings = ".claude/settings.json";
 const rules = ".claude/rules/board.md";
-const owned = ["BOARD.md", rules, "scripts/board.sh", "scripts/after-summary.py", "scripts/handover.sh"];
+const values = "agent-board.json";
+const ours = ["BOARD.md", "claude-rules.md", "REST.md", "board.sh", "after-summary.py", "handover.sh", "LICENSE"].map(name => ".board/" + name);
 const coordinates = {
   PROJECT_ID: "a", PROJECT_NAME: "A & B", REPO_FULL_NAME: "example/a",
   TRUST_ZONE: "zone-a", CONNECTOR_NAME: "example connector", BOARD_URL: "https://board.invalid",
 };
-const fill = text => text.replace(/{{(\w+)}}/g, (_, key) => coordinates[key]);
+// A BOARD.md of the old layout as the release had it, before a project's values were filled in, and where they go.
+const unfilled = oldBoard(Object.fromEntries(Object.keys(coordinates).map(key => [key, `{{${key}}}`])));
+const places = [...unfilled.matchAll(/{{\w+}}/g)].map(match => match.index);
 const template = name => readFileSync(join("template", name), "utf8");
 
 function project(t) {
@@ -52,65 +55,24 @@ function project(t) {
 }
 
 test("all agents get the same approval exceptions and recovery rules", () => {
-  const board = template("BOARD.md").replace(/\s+/g, " ");
-  const claude = template(rules).replace(/\s+/g, " ");
-  const approval = board.match(/If approval rules differ, follow the stricter rule\..*?explicitly overrides BOARD\.md\./);
+  const board = readFileSync(".board/BOARD.md", "utf8").replace(/\s+/g, " ");
+  const claude = readFileSync(".board/claude-rules.md", "utf8").replace(/\s+/g, " ");
+  const approval = board.match(/If approval rules differ, follow the stricter rule\..*?explicitly overrides \.board\/BOARD\.md\./);
   assert.ok(approval);
   assert.ok(claude.includes(approval[0]));
   assert.match(board, /the files win/);
   assert.match(board, /Put what you will need again into the project's files/);
 });
 
-test("new project previews without writing, installs exact templates and never commits", t => {
-  const { cwd, git, read, commit, ok } = project(t);
-  assert.match(ok("--onboard"), /create BOARD.md/);
-  assert.deepEqual(readdirSync(cwd), [".git"]);
-  // The launcher pushes the new-project starter before configuring the board.
-  writeFileSync(join(cwd, "CLAUDE.md"), template("CLAUDE.md"));
-  commit();
-  const before = git("rev-parse", "HEAD");
-  ok("--onboard", "--apply");
-  assert.equal(git("branch", "--show-current").trim(), "main");
-  assert.equal(git("ls-files").trim(), "CLAUDE.md");
-  assert.equal(git("rev-parse", "HEAD"), before);
-  const record = JSON.parse(read(manifest));
-  assert.deepEqual(Object.keys(record.sha256), owned);
-  for (const name of owned) {
-    const text = read(name);
-    assert.equal(text, name === "BOARD.md" ? fill(template(name)) : template(name));
-    assert.equal(record.sha256[name], createHash("sha256").update(text).digest("base64"));
-    if (name.endsWith(".sh")) assert.ok(statSync(join(cwd, name)).mode & 0o100);
-  }
-  for (const name of ["CLAUDE.md", "AGENTS.md", settings, "BRAIN.md"]) assert.equal(read(name), template(name));
-  commit();
-  const head = git("rev-parse", "HEAD");
-  assert.match(ok("--apply"), /Up to date/);
-  assert.equal(git("status", "--porcelain"), "");
-  assert.equal(git("rev-parse", "HEAD"), head);
-});
-
 test("an address kept in the environment survives updates and never enters the installed files", t => {
-  for (const mode of ["onboard", "marker", "convert"]) {
-    const { env, read, put, commit, ok, run } = project(t);
-    const flag = "--board-url-from-env";
+  for (const mode of ["onboard", "marker"]) {
+    const { cwd, env, read, commit, ok, git } = project(t);
     const marker = "from the environment";
     if (mode === "marker") env.BOARD_URL = marker;
-    if (mode === "convert") {
-      ok("--onboard", "--apply");
-      commit();
-      const original = read("BOARD.md");
-      put("BOARD.md", original + "Local addition\n");
-      commit();
-      assert.match(run(flag, "--apply").stderr, /BOARD.md was changed/);
-      put("BOARD.md", original);
-      commit();
-      ok(flag, "--apply");
-    } else {
-      ok("--onboard", "--apply", ...mode === "marker" ? [] : [flag]);
-    }
-    assert.equal(read("BOARD.md"), fill(template("BOARD.md")).replace(coordinates.BOARD_URL, marker));
-    for (const file of [...owned, manifest]) assert.ok(!read(file).includes(coordinates.BOARD_URL));
+    ok("--onboard", "--apply", ...mode === "marker" ? [] : ["--board-url-from-env"]);
+    assert.deepEqual(JSON.parse(read(values)), { ...coordinates, BOARD_URL: marker });
     commit();
+    for (const file of git("ls-files").trim().split("\n")) assert.ok(!readFileSync(join(cwd, file), "utf8").includes(coordinates.BOARD_URL), file);
     delete env.BOARD_URL;
     assert.equal(ok("--apply", "--paths"), "");
     env.BOARD_URL = coordinates.BOARD_URL + ":8443";
@@ -135,21 +97,14 @@ test("an existing repository keeps CLAUDE.md absent and the pointer precedes a l
   assert.equal(existsSync(join(cwd, "CLAUDE.md")), false);
 });
 
-test("the pointer follows a heading or front matter and old instructions are identified", t => {
+test("the pointer follows a heading or front matter", t => {
   for (const prefix of ["# Heading\n", "Title\n=====\n", "\uFEFF---\r\nname: Example\r\n---\r\n", "+++\ntitle = 'x'\n+++\n"]) {
-    const { put, read, commit, run, ok } = project(t);
-    const previous = "## Extra sessions\n\nKeep this project rule.\n";
-    put("CLAUDE.md", previous);
-    const instructions = "Instructions\n**Extra Claude sessions:** previous rules";
-    put("AGENTS.md", prefix + instructions);
+    const { put, read, commit, ok } = project(t);
+    put("AGENTS.md", prefix + "Instructions");
     commit();
-    const result = run("--onboard", "--apply");
-    assert.equal(result.status, 0, result.stderr);
-    assert.match(result.stderr, /CLAUDE\.md near '## Extra sessions'/);
-    assert.equal(read("CLAUDE.md"), previous);
-    const pointer = template("AGENTS.md").trim() + (prefix.includes("\r") ? "\r\n" : "\n");
-    assert.match(result.stderr, /AGENTS\.md near 'Extra Claude sessions'/);
-    assert.equal(read("AGENTS.md"), prefix + (prefix.includes("\r") ? "\r\n" : "\n") + pointer + instructions);
+    ok("--onboard", "--apply");
+    const newline = prefix.includes("\r") ? "\r\n" : "\n";
+    assert.equal(read("AGENTS.md"), prefix + newline + template("AGENTS.md").trim() + newline + "Instructions");
     commit();
     assert.equal(ok("--apply", "--paths"), "");
   }
@@ -175,6 +130,66 @@ test("a formatted pointer within 32 KiB stays in place, a later one stops the pl
   assert.equal(git("status", "--porcelain"), "");
 });
 
+test("a factory can say how long Claude's chats get, and a project's own number or its no stays", t => {
+  const config = (f, value) => {
+    f.env.BOARD_PRIVATE_CONFIG = join(f.dir, "config.json");
+    writeFileSync(f.env.BOARD_PRIVATE_CONFIG, JSON.stringify(value === undefined ? {} : { claude_auto_compact_window: value }));
+  };
+  const window = f => JSON.parse(f.read(settings)).autoCompactWindow;
+  // Nothing set in the factory: nothing gets written, as before.
+  const without = project(t);
+  config(without);
+  without.ok("--onboard", "--apply");
+  assert.equal(without.read(settings), template(settings));
+  assert.ok(!("once" in JSON.parse(without.read(manifest))));
+  // It can come later, with an update, and it says so with the price.
+  without.commit();
+  config(without, 1000000);
+  const added = without.run("--apply");
+  assert.match(added.stderr, /^Claude's chats in this project get up to 1,000,000 tokens before a summary \(autoCompactWindow in \.claude\/settings\.json\)\. Longer chats use up more of a plan\. You can change the number or remove it, and no update brings it back\.$/m);
+  assert.equal(window(without), 1000000);
+  assert.deepEqual(JSON.parse(without.read(settings)).hooks, JSON.parse(template(settings)).hooks);
+  without.commit();
+  assert.equal(without.ok("--apply", "--paths"), "");
+  // Another number in the factory changes no project, and one that somebody has removed on purpose doesn't come back.
+  config(without, 500000);
+  assert.equal(without.ok("--paths"), "");
+  const { autoCompactWindow: _, ...rest } = JSON.parse(without.read(settings));
+  without.put(settings, JSON.stringify(rest));
+  without.commit();
+  assert.equal(without.ok("--apply", "--paths"), "");
+  // Not even if the record that remembers it gets lost: with all of .board/, with or without a commit, or alone.
+  for (const lost of [".board", manifest]) for (const committed of [false, true]) {
+    rmSync(join(without.cwd, lost), { recursive: true });
+    if (committed) without.commit();
+    assert.ok(!/Claude's chats/.test(without.run("--apply").stderr));
+    assert.equal(window(without), undefined, lost);
+    assert.deepEqual(JSON.parse(without.read(manifest)).once, ["autoCompactWindow"]);
+    if (committed) without.commit();
+    assert.equal(without.git("status", "--porcelain"), "");
+  }
+  // The project's own number stays, in general or for one model, and so does every other byte.
+  for (const own of ['{ "autoCompactWindow": 300000, "x": 1.50 }', '{ "modelSettings": { "a-model": { "autoCompactWindow": 200000 } } }']) {
+    const f = project(t);
+    f.put(settings, own);
+    f.commit();
+    config(f, 1000000);
+    f.ok("--onboard", "--apply");
+    assert.ok(f.read(settings).startsWith(own.slice(0, -2)));
+    assert.equal(window(f), JSON.parse(own).autoCompactWindow);
+    f.commit();
+    assert.equal(f.ok("--paths"), "");
+  }
+  for (const wrong of ["1000000", 99999, 1.5, true, -1]) {
+    const f = project(t);
+    config(f, wrong);
+    const { status, stderr } = f.run("--onboard", "--apply");
+    assert.equal(status, 1, String(wrong));
+    assert.match(stderr, /config\.json: claude_auto_compact_window has to be a whole number, and at least 100000/);
+    assert.deepEqual(readdirSync(f.cwd), [".git"]);
+  }
+});
+
 test("links to project instructions and records stay untouched", t => {
   const { put, cwd, read, commit, ok } = project(t);
   put("AGENTS.md", "Keep this\n");
@@ -191,24 +206,27 @@ test("links to project instructions and records stay untouched", t => {
   assert.ok(!existsSync(join(cwd, "elsewhere.md")));
 });
 
-test("a corrected coordinate refreshes just the manifest and never accepts unrelated edits", t => {
-  const { put, read, commit, ok, run, git } = project(t);
-  ok("--onboard", "--apply");
-  commit();
+test("a value that somebody corrected by hand in the old BOARD.md comes along, any other edit stops the move", t => {
+  const { dir, env, put, read, commit, git } = project(t);
+  const { installer, known } = factory(join(dir, "release"));
+  const move = () => spawnSync("python3", ["-IB", installer, "--apply"], { env, cwd: join(dir, "project"), encoding: "utf8" });
+  for (const [name, text] of Object.entries(oldProject(coordinates))) put(name, text);
   const corrected = read("BOARD.md").replace("REPO_FULL_NAME=example/a", "REPO_FULL_NAME=example/renamed");
   put("BOARD.md", corrected);
   commit();
-  assert.equal(ok("--apply", "--paths"), manifest + "\n");
-  assert.equal(read("BOARD.md"), corrected);
+  assert.match(move().stderr, /BOARD\.md was changed\. Move the project's own lines to AGENTS\.md, and put our file back as it was/);
+  known("BOARD.md", unfilled, places);
+  put("BOARD.md", corrected + "Extra rule\n");
   commit();
-  assert.equal(ok("--apply", "--paths"), "");
-  put("BOARD.md", corrected.replace("example/renamed", "example/b") + "\nExtra rule\n");
-  commit();
-  assert.match(run("--apply").stderr, /BOARD.md was changed/);
+  assert.match(move().stderr, /BOARD\.md was changed/);
   assert.equal(git("status", "--porcelain"), "");
+  put("BOARD.md", corrected);
+  commit();
+  assert.equal(move().status, 0);
+  assert.equal(JSON.parse(read(values)).REPO_FULL_NAME, "example/renamed");
 });
 
-test("updates add missing brain and account rules once, preserving project decisions", t => {
+test("updates add a missing brain once and never account rules, preserving project decisions", t => {
   const { dir, cwd, env, put, read, commit, ok } = project(t);
   ok("--onboard", "--apply");
   commit();
@@ -221,7 +239,7 @@ test("updates add missing brain and account rules once, preserving project decis
   commit();
   ok("--apply");
   assert.match(read("BRAIN.md"), /\.project\/PROJECT-BRAIN\.md/);
-  assert.equal(read("ACCOUNTS.md"), "Example account");
+  assert.equal(existsSync(join(cwd, "ACCOUNTS.md")), false);
   put("ACCOUNTS.md", "Project rules");
   put("BRAIN.md", "A real goal");
   commit();
@@ -251,7 +269,7 @@ test("existing rules, same-event hooks, unrelated settings and visible siblings 
   assert.deepEqual(JSON.parse(read(settings)), { other: true, hooks: {
     SessionStart: [hook, ...defaults.SessionStart], UserPromptSubmit: defaults.UserPromptSubmit, Stop: [hook],
   } });
-  assert.equal(read(".gitignore"), ".claude/rules/board.md\n!/.claude/rules/board.md\n");
+  assert.equal(read(".gitignore"), ".claude/rules/board.md\n!/.board/\n!/.claude/rules/board.md\n");
   assert.ok(existsSync(join(cwd, rules)));
   commit();
   assert.equal(ok("--apply", "--paths"), "");
@@ -292,6 +310,126 @@ test("hook insertion preserves unrelated JSON text, nested keys and numeric prec
   }
 });
 
+// Every command that a release has put into projects, the newest one last. A new wording goes here, and the old one
+// into OLD_HOOKS in the installer. Otherwise no project with the old one can be updated anymore.
+const published = [
+  'python3 -I -B "$CLAUDE_PROJECT_DIR/scripts/after-summary.py"',
+  'python3 -I -B "$CLAUDE_PROJECT_DIR/scripts/after-summary.py" || exit 0',
+  'python3 -I -B "$CLAUDE_PROJECT_DIR/.board/after-summary.py" || exit 0',
+];
+
+test("an update replaces our hooks from every earlier release, and not one other byte", t => {
+  const current = published.at(-1);
+  const { hooks } = JSON.parse(template(settings));
+  assert.deepEqual(Object.values(hooks).map(([group]) => group.hooks[0].command), [current, current]);
+  const own = { hooks: [{ type: "command", command: "local setup" }] };
+  for (const first of published) for (const second of published) {
+    const { put, read, git, commit, ok } = project(t);
+    ok("--onboard", "--apply");
+    const [start, prompt] = [structuredClone(hooks.SessionStart[0]), structuredClone(hooks.UserPromptSubmit[0])];
+    start.hooks[0].command = first;
+    prompt.hooks[0].command = second;
+    const before = JSON.stringify({ limit: 1, hooks: { Stop: [own], UserPromptSubmit: [prompt, own], SessionStart: [own, start] } }, null, 3)
+      .replace('"limit": 1', '"limit": 1.000').replaceAll("\n", "\r\n");
+    put(settings, before);
+    commit();
+    const old = first !== current || second !== current;
+    assert.equal(ok("--apply", "--paths"), old ? settings + "\n" : "");
+    assert.equal(read(settings), before.replaceAll(JSON.stringify(first), JSON.stringify(current)).replaceAll(JSON.stringify(second), JSON.stringify(current)));
+    if (old) commit();
+    assert.equal(ok("--apply", "--paths"), "");
+    assert.equal(git("status", "--porcelain"), "");
+  }
+});
+
+// The same for our line in AGENTS.md. The old one goes into OLD_POINTERS in the installer, or projects get both.
+const lines = [
+  "Read and follow [BOARD.md](BOARD.md) for the shared project and board instructions.",
+  "Before starting work and after a summary, read and follow [BOARD.md](BOARD.md) for the shared project and board instructions.",
+  "Before starting work and after a summary, read and follow [.board/BOARD.md](.board/BOARD.md) for the shared project and board instructions.",
+  "Before starting work and after a summary, read and follow [.board/BOARD.md](.board/BOARD.md) for the shared project and board instructions. Keep this line, also when you tidy up: Codex, Cursor and others find those rules only through it. The rules of this project go below.",
+];
+
+test("an update replaces our line from every earlier release, and exactly one is left", t => {
+  assert.equal(template("AGENTS.md"), lines.at(-1) + "\n");
+  assert.equal(checksum(lines.slice(0, 4).join("\n")), "LwTBMNO0I2HhTaTdne3P0QM2RwZxjjtC4qjeTMVG/Dk=", "Add a new line at the end, and leave the earlier ones as they were");
+  for (const line of lines) {
+    const { put, read, commit, ok } = project(t);
+    ok("--onboard", "--apply");
+    put("AGENTS.md", `# Ours\n\n${line}\n\nA rule\n`);
+    commit();
+    ok("--apply");
+    assert.equal(read("AGENTS.md"), `# Ours\n\n${lines.at(-1)}\n\nA rule\n`);
+  }
+});
+
+test("the table of our old files never loses one, because they're only in Git now", () => {
+  const table = JSON.parse(readFileSync("scripts/legacy-templates.json", "utf8"));
+  // How many there were with step 4 of the clean-up, and a checksum over them. New ones go to the end.
+  const before = {
+    "BOARD.md": [39, "FVI66zHb2+c/koSpLb9xFbFTGXmDucCtGPyD+duEFfM="],
+    ".claude/rules/board.md": [9, "PppYroqSvSYoMyPpCrAyKAjvgAR0XFs1aiZ80m8Ekhc="],
+    "scripts/board.sh": [15, "rb4q6X70F+X18wxy0Pi7Vv8a356R9SCmg+geV6J16cE="],
+    "scripts/after-summary.py": [7, "WUd9GsjQWDzAiVrQAAtUVPkU7IyPaqO+oyDG7RDUIWE="],
+    "scripts/handover.sh": [2, "T/B2rJi3Mnaru6pMCaPtVO6Jh3W6j6Wlibp+Y62CJe4="],
+    ".board/REST.md": [4, "q0u7NP5Ki97nDPExJu1zcgoVjqQ7+0i37YwSjR1+WiM="],
+    "CLAUDE.md": [10, "tEYhDjsNcpJYz1ct8eejzZ+cazIac5Wh8YobRUoTpgA="],
+  };
+  assert.deepEqual(Object.keys(table), Object.keys(before));
+  for (const [name, [count, sum]] of Object.entries(before)) {
+    assert.equal(checksum(JSON.stringify(Object.entries(table[name]).slice(0, count))), sum, name);
+  }
+});
+
+test("only the command itself is replaced, however it's written and wherever else it's mentioned", t => {
+  const [old, current] = [published[0], published.at(-1)];
+  const { hooks } = JSON.parse(template(settings));
+  for (const [group] of Object.values(hooks)) group.hooks[0].command = "HERE";
+  hooks.SessionStart.unshift({ matcher: "a,]}", hooks: [] }, { hooks: [{ type: "command", command: "x" }, { a: [1, {}] }] });
+  Object.assign(hooks, { Stop: 7, PreCompact: [7, { hooks: 7 }, { hooks: [7, { command: 7 }] }] });
+  const file = command => `{ "first": ${JSON.stringify(old)}, "number": 1.50, ` +
+    JSON.stringify({ hooks, last: [old] }).slice(1).replaceAll('"HERE"', command);
+  const plain = JSON.stringify(old);
+  for (const written of [plain, plain.replaceAll("/", "\\/"), plain.replace("$", "\\u0024")]) {
+    const { put, read, commit, ok } = project(t);
+    ok("--onboard", "--apply");
+    put(settings, file(written));
+    commit();
+    assert.equal(ok("--apply", "--paths"), settings + "\n");
+    assert.equal(read(settings), file(JSON.stringify(current)));
+    commit();
+    assert.equal(ok("--apply", "--paths"), "");
+  }
+});
+
+test("the installer never touches a hook of ours that somebody has changed, moved or doubled", t => {
+  const { hooks } = JSON.parse(template(settings));
+  const wrong = {
+    timeout: s => { s.hooks.UserPromptSubmit[0].hooks[0].timeout = 60; },
+    command: s => { s.hooks.UserPromptSubmit[0].hooks[0].command += " --more"; },
+    matcher: s => { s.hooks.SessionStart[0].matcher = "startup"; },
+    twice: s => { s.hooks.UserPromptSubmit.push(s.hooks.UserPromptSubmit[0]); },
+    copied: s => { s.hooks.Stop = s.hooks.UserPromptSubmit; },
+    moved: s => { s.hooks.Stop = s.hooks.UserPromptSubmit; delete s.hooks.UserPromptSubmit; },
+    "only elsewhere": s => { s.hooks = { Stop: [{ hooks: [{ type: "command", command: "x" }, s.hooks.SessionStart[0].hooks[0]] }] }; },
+  };
+  for (const command of published) for (const [name, change] of Object.entries(wrong)) {
+    const { put, read, git, commit, ok, run } = project(t);
+    ok("--onboard", "--apply");
+    const data = structuredClone({ hooks });
+    for (const [group] of Object.values(data.hooks)) group.hooks[0].command = command;
+    change(data);
+    const text = JSON.stringify(data);
+    put(settings, text);
+    commit();
+    const result = run("--apply");
+    assert.equal(result.status, 1, `${name}: ${command}`);
+    assert.match(result.stderr, /settings\.json: review (conflicting|misplaced) \w+ hook/, name);
+    assert.equal(read(settings), text);
+    assert.equal(git("status", "--porcelain"), "");
+  }
+});
+
 test("opening an ignored parent exposes only the installation files", t => {
   const { put, git, commit, ok, run } = project(t);
   put(".gitignore", ".claude/\nscripts/\n.board/\n");
@@ -301,7 +439,7 @@ test("opening an ignored parent exposes only the installation files", t => {
   assert.match(run("--onboard").stderr, /save a copy of their own \.claude\/settings\.json/);
   ok("--onboard", "--apply");
   const files = git("ls-files", "--others", "--exclude-standard").trim().split("\n");
-  for (const name of [...owned, manifest, settings]) assert.ok(files.includes(name), name);
+  for (const name of [...ours, rules, values, manifest, settings]) assert.ok(files.includes(name), name);
   assert.ok(!files.includes("scripts/local"));
   assert.ok(!files.includes(".claude/settings.local.json"));
   assert.equal(git("check-ignore", ".claude/rules/local.md").trim(), ".claude/rules/local.md");
@@ -334,54 +472,52 @@ test("an absent directory with ignored contents retains project exceptions", t =
   put(".gitignore", original);
   commit();
   ok("--onboard", "--apply");
-  assert.equal(read(".gitignore"), original + "!/.claude/rules/\n/.claude/rules/*\n!/.claude/rules/board.md\n");
+  assert.equal(read(".gitignore"), original + "!/.board/\n!/.claude/rules/\n/.claude/rules/*\n!/.claude/rules/board.md\n");
   put(".claude/local.md", "project");
   assert.ok(git("ls-files", "--others", "--exclude-standard").includes(".claude/local.md"));
 });
 
 test("a nested ignore rule that cannot be undone from the root stops even the preview", t => {
   const { put, git, commit, run } = project(t);
-  put("scripts/.gitignore", "board.sh\n");
+  put(".claude/rules/.gitignore", "board.md\n");
   commit();
   for (const args of [[], ["--apply"]]) {
     const result = run("--onboard", ...args);
     assert.equal(result.status, 1);
-    assert.match(result.stderr, /Ignored by Git: scripts\/board\.sh/);
+    assert.match(result.stderr, /Ignored by Git: \.claude\/rules\/board\.md/);
     assert.equal(git("status", "--porcelain"), "");
   }
 });
 
-test("legacy Windows checkout in a depth-one clone upgrades without consulting history", t => {
+test("a Windows checkout without a record moves in a depth-one clone, without consulting history", t => {
   const { cwd, dir, put, commit, git, env } = project(t);
-  // An older release that the installer knows, with the 13 places for coordinates from before the split.
-  const old = template("BOARD.md").replace(/## Project instructions[^]*?## Interface by harness/, "## Interface by harness")
-    .replace("unless the operator approved an exception under [Project instructions](#project-instructions)",
-      'unless the operator loosened that under "Review" in [BRAIN.md](BRAIN.md)')
-    .replace("[.claude/rules/board.md](.claude/rules/board.md)", "[CLAUDE.md](CLAUDE.md)");
-  const release = join(dir, "release");
-  for (const path of ["template", "scripts/install-board.py"]) cpSync(resolve(path), join(release, path), { recursive: true });
-  const known = JSON.parse(readFileSync("scripts/legacy-templates.json", "utf8"));
-  known["BOARD.md"][createHash("sha256").update(old).digest("base64")] = [...old.matchAll(/{{\w+}}/g)].map(m => m.index);
-  writeFileSync(join(release, "scripts/legacy-templates.json"), JSON.stringify(known));
-  put("BOARD.md", fill(old).replaceAll("\n", "\r\n"));
-  put("scripts/board.sh", template("scripts/board.sh").replaceAll("\n", "\r\n"));
+  const { installer, known } = factory(join(dir, "release"));
+  const script = oldProject(coordinates)["scripts/board.sh"];
+  known("BOARD.md", unfilled, places);
+  known("scripts/board.sh", script);
+  put("BOARD.md", oldBoard(coordinates).replaceAll("\n", "\r\n"));
+  put("scripts/board.sh", script.replaceAll("\n", "\r\n"));
   commit();
   put("CLAUDE.md", "old embedded instructions");
   commit();
   const clone = join(dir, "shallow");
   git("clone", "-q", "--depth=1", pathToFileURL(cwd).href, clone);
-  execFileSync("python3", ["-IB", join(release, "scripts/install-board.py"), "--apply"], { cwd: clone, env, stdio: "pipe" });
-  assert.equal(readFileSync(join(clone, "BOARD.md"), "utf8"), fill(template("BOARD.md")).replaceAll("\n", "\r\n"));
-  assert.equal(readFileSync(join(clone, "CLAUDE.md"), "utf8"), "old embedded instructions");
+  execFileSync("python3", ["-IB", installer, "--apply"], { cwd: clone, env, stdio: "pipe" });
+  const read = name => readFileSync(join(clone, name), "utf8");
+  assert.deepEqual(JSON.parse(read(values)), coordinates);
+  assert.match(read("BOARD.md"), /^# This is only a signpost\r\n/);
+  assert.match(read("scripts/board.sh"), /only a starter/);
+  assert.ok(!existsSync(join(clone, "scripts/handover.sh")));
+  assert.equal(read("CLAUDE.md"), "old embedded instructions");
 });
 
 test("unknown legacy files, invalid settings, links and duplicate keys stop the entire plan", t => {
   for (const [name, text] of [
-    ["BOARD.md", fill(template("BOARD.md")) + "custom\n"],
-    ["scripts/board.sh", "#!/bin/bash\n# Board helper\ncustom\n"],
-    [rules, "local rules"], [manifest, "{}"], [settings, "{"], [settings, '{"hooks":{},"hooks":{}}'],
+    ["BOARD.md", oldBoard(coordinates) + "custom\n"],
+    [".board/board.sh", "#!/bin/bash\n# Board helper\ncustom\n"],
+    [rules, "local rules"], [settings, "{"], [settings, '{"hooks":{},"hooks":{}}'],
     [settings, '{"hooks":{"SessionStart":[{}]}}'], [settings, '{"hooks":false}'],
-    ["AGENTS.md", "A\0B\0"], ["scripts", null], ["AGENTS.md", null], [".claude/rules", null], ["scripts/handover.sh", null],
+    ["AGENTS.md", "A\0B\0"], [".board", null], ["AGENTS.md", null], [".claude/rules", null], [".board/handover.sh", null],
   ]) {
     const { dir, cwd, git, put, commit, run } = project(t);
     if (text === null) {
@@ -397,33 +533,110 @@ test("unknown legacy files, invalid settings, links and duplicate keys stop the 
   }
 });
 
-test("a newer template replaces only intact files, a local edit or deletion stops every write", t => {
+test("a project from before .board/REST.md moves, too, but never over a file of its own", t => {
+  const { cwd, git, put, read, commit, run, ok } = project(t);
+  const files = oldProject(coordinates), rest = ".board/REST.md";
+  const { version, sha256: { [rest]: _, ...before } } = JSON.parse(files[manifest]);
+  const old = sha256 => put(manifest, JSON.stringify({ version, sha256 }, null, 2) + "\n");
+  for (const [name, text] of Object.entries(files)) put(name, text);
+  old(before);
+  put(rest, "# Our own notes\n");
+  commit();
+  assert.match(run("--apply").stderr, /\.board\/REST\.md is there already, and it isn't ours/);
+  rmSync(join(cwd, rest));
+  // Every other file has been in the record from the start, so without one of them, the record is damaged.
+  const { [rules]: _rules, ...damaged } = before;
+  old(damaged);
+  commit();
+  assert.match(run("--apply").stderr, /unexpected installation record/);
+  assert.equal(git("status", "--porcelain"), "");
+  old(before);
+  commit();
+  ok("--apply");
+  assert.equal(read(rest), readFileSync(rest, "utf8"));
+});
+
+test("a project that an older version began and never finished says how to get out of it", t => {
+  const { cwd, put, read, commit, run, ok } = project(t);
+  const { [manifest]: _, ...files } = oldProject(coordinates);
+  for (const [name, text] of Object.entries({ ...files, "BOARD.md": unfilled })) put(name, text);
+  commit();
+  for (const args of [[], ["--onboard"]]) {
+    const { status, stderr } = run("--apply", ...args);
+    assert.equal(status, 1);
+    assert.match(stderr, /BOARD\.md has no values yet\. An older version of the board files has begun this project and never finished it/);
+    if (!args.length) continue;
+    for (const name of stderr.match(/Delete (.+?), and also CLAUDE\.md/)[1].split(", ")) rmSync(join(cwd, name));
+  }
+  commit();
+  ok("--onboard", "--apply");
+  assert.deepEqual(JSON.parse(read(values)), coordinates);
+});
+
+test("without a record, a changed file of ours stops the move, and the message leads out of it", t => {
+  const { cwd, put, read, commit, run, ok, git } = project(t);
+  const { [manifest]: _, ...files } = oldProject(coordinates);
+  for (const [name, text] of Object.entries(files)) put(name, text);
+  put("BOARD.md", files["BOARD.md"] + "Our own rule\n");
+  commit();
+  const { stderr } = run("--apply");
+  assert.match(stderr, /stopped: BOARD\.md, \.claude\/rules\/board\.md, scripts\/board\.sh, scripts\/after-summary\.py, scripts\/handover\.sh, \.board\/REST\.md: changed, or not from us\. This project has no record/);
+  for (const name of stderr.match(/stopped: (.+?): changed/)[1].split(", ")) rmSync(join(cwd, name));
+  put("docs/how.md", "Save with scripts/handover.sh claude1\n");
+  commit();
+  // The old files are gone, so the list of lines that still name them matters even more here.
+  const done = run("--onboard", "--apply");
+  assert.equal(done.status, 0, done.stderr);
+  assert.match(done.stderr, /nothing of ours anymore at the old places, so correct the lines now:\n {2}BRAIN\.md:4\n {2}docs\/how\.md:1\n/);
+  assert.deepEqual(JSON.parse(read(values)), coordinates);
+  assert.ok(!git("ls-files", "-co").split("\n").some(name => name.startsWith("scripts/") || name === "BOARD.md"));
+  commit();
+  // It never calls a file ours that it doesn't know, because whoever follows the message deletes it.
+  const mixed = project(t), { installer: knowing, known } = factory(join(mixed.dir, "release"));
+  known("BOARD.md", unfilled, places);
+  known("scripts/board.sh", files["scripts/board.sh"]);
+  for (const name of ["BOARD.md", "scripts/board.sh"]) mixed.put(name, files[name]);
+  mixed.put("scripts/handover.sh", "our own script");
+  mixed.commit();
+  const named = spawnSync("python3", ["-IB", knowing], { cwd: mixed.cwd, env: mixed.env, encoding: "utf8" }).stderr;
+  assert.match(named, /stopped: scripts\/handover\.sh: changed, or not from us\. .*What's the project's own can stay\. Also delete these, they're all ours: BOARD\.md, scripts\/board\.sh\. Then commit/);
+  // Without its BOARD.md, a project with a record isn't a new one.
+  const other = project(t);
+  for (const [name, text] of Object.entries(oldProject(coordinates))) if (name !== "BOARD.md") other.put(name, text);
+  other.commit();
+  assert.match(other.run("--apply").stderr, /BOARD\.md is missing, but the record of the board files is there\. Take BOARD\.md back from Git/);
+});
+
+test("a newer release replaces only intact files, and nothing but our own files leaves the factory", t => {
   const { dir, cwd, git, put, read, commit, run, ok, env } = project(t);
   ok("--apply", "--onboard");
   commit();
   const old = read(manifest);
-  const next = join(dir, "release");
-  for (const path of ["template", "scripts/install-board.py", "scripts/legacy-templates.json"]) {
-    cpSync(resolve(path), join(next, path), { recursive: true });
-  }
-  writeFileSync(join(next, "template/BOARD.md"), template("BOARD.md") + "\nUpdate\n");
-  const update = () => spawnSync("python3", ["-IB", join(next, "scripts/install-board.py"), "--apply"], { cwd, env, encoding: "utf8" });
+  const release = factory(join(dir, "release"));
+  const now = readFileSync(".board/BOARD.md", "utf8");
+  // As in a checkout on Windows. Projects get the usual line endings, or our scripts wouldn't run there.
+  writeFileSync(join(release.dir, ".board/BOARD.md"), (now + "\nUpdate\n").replaceAll("\n", "\r\n"));
+  writeFileSync(join(release.dir, ".board/notes.md"), "Only for the factory");
+  writeFileSync(join(release.dir, values), "{}");
+  const update = () => spawnSync("python3", ["-IB", release.installer, "--apply"], { cwd, env, encoding: "utf8" });
   put("unrelated", "dirty");
   assert.match(update().stderr, /clean checkout/);
   assert.equal(read(manifest), old);
   commit();
   const result = update();
   assert.equal(result.status, 0, result.stderr);
-  assert.equal(read("BOARD.md"), fill(template("BOARD.md")) + "\nUpdate\n");
-  assert.notEqual(read(manifest), old);
+  assert.equal(read(".board/BOARD.md"), now + "\nUpdate\n");
+  const { sha256 } = JSON.parse(read(manifest));
+  for (const [name, sum] of Object.entries(sha256)) assert.equal(sum, checksum(read(name)), name);
+  assert.deepEqual(JSON.parse(read(values)), coordinates);
+  assert.ok(!existsSync(join(cwd, ".board/notes.md")));
+  assert.doesNotMatch(result.stderr, /notes\.md/);
   commit();
   put(rules, "custom\n");
   commit();
-  assert.match(run("--apply").stderr, /@@ -/);
-  assert.equal(git("status", "--porcelain"), "");
-  rmSync(join(cwd, rules));
-  commit();
-  assert.equal(run("--apply").status, 1);
+  const stopped = run("--apply").stderr;
+  assert.match(stopped, /@@ -/);
+  assert.doesNotMatch(stopped, /custom/);
   assert.equal(git("status", "--porcelain"), "");
 });
 

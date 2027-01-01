@@ -21,14 +21,41 @@ function fixture(t, { seatHost = true, demo = {}, other = {} } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "clear-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const at = (...path) => join(dir, ...path);
-  for (const folder of ["bin", "home", "server", "tmp", "etc", "var/zone-a", "local/sample"]) mkdirSync(at(folder), { recursive: true });
-  for (const name of ["bash", "env", "dirname", "flock", "cat", "python3"]) symlinkSync("/usr/bin/" + name, at("bin", name));
+  for (const folder of ["bin", "home", "server", "tmp", "etc", "var/zone-a", "local/sample", "home/acct1", "home/acct2", "server/acct1", "server/acct2"]) mkdirSync(at(folder), { recursive: true });
+  for (const name of ["bash", "env", "dirname", "flock", "cat", "python3", "date", "sleep"]) symlinkSync("/usr/bin/" + name, at("bin", name));
   symlinkSync(process.execPath, at("bin/node"));
   const stub = (name, script) => writeFileSync(at("bin", name), "#!/usr/bin/bash\nset -eu\n" + script, { mode: 0o700 });
   const log = at("events");
   const home = at(seatHost ? "server" : "home");
   const attempted = () => existsSync(at("attempted"));
   writeFileSync(at("stand-in"), standIn);
+  stub("claude", `
+    id=""; prev=""; text=""
+    for arg in "$@"; do
+      [[ $prev == --cloud ]] && id=$arg
+      [[ $prev == -p ]] && text=$arg
+      prev=$arg
+    done
+    echo "claude: $CLAUDE_CONFIG_DIR $id $(date +%s%3N)" >> ${log}
+    printf '%s\n' "$text" >> ${at("claude-text-")}$id
+    [[ $CLAUDE_CONFIG_DIR == ${home}/acct1 || $CLAUDE_CONFIG_DIR == ${home}/acct2 ]] || exit 9
+    n=0; [[ -e ${at("claude-calls-")}$id ]] && n=$(<${at("claude-calls-")}$id)
+    echo $((n + 1)) > ${at("claude-calls-")}$id
+    [[ -e ${at("claude-fail")} ]] && exit 1
+    [[ -e ${at("claude-hang")} ]] && exec sleep 60
+    if [[ -e ${at("claude-already")} ]]; then echo "This session is archived and cannot accept new messages"; exit 1; fi
+    now=$(date +%s)
+    if [[ ! -e ${at("claude-asked-")}$id ]]; then
+      echo "$now" > ${at("claude-asked-")}$id
+      if [[ -e ${at("claude-share-")}$id ]]; then printf '%s\n' "$id" >> "$(<${at("claude-share-")}$id)"; fi
+      if [[ -e ${at("claude-share-codex")} ]]; then printf '%s\n' ${session.codex} >> ${at("server")}/.local/state/agent-board/launches/zone-a/demo-2/codex; fi
+      exit 0
+    fi
+    asked=$(<${at("claude-asked-")}$id)
+    delay=3; [[ -e ${at("claude-never")} ]] && delay=99999
+    if (( now - asked >= delay )); then echo "This session is archived and cannot accept new messages"; exit 1; fi
+    exit 0
+  `);
   stub("codex", `
     echo attempted >> ${at("attempted")}
     [[ $HOME == ${home} && $PWD == "$HOME" && $(env) != *TOKEN* && $(env) != *KEY* ]]
@@ -56,7 +83,8 @@ function fixture(t, { seatHost = true, demo = {}, other = {} } = {}) {
         --setenv=TRUST_ZONE=zone-a) settings+=("TRUST_ZONE=zone-a"); shift ;;
         -p)
           case $2 in
-            EnvironmentFile=/etc/agent-board/zone-a.env|PrivateTmp=yes|RuntimeMaxSec=[0-9]*|WorkingDirectory=/opt/agent-board) ;;
+            EnvironmentFile=/etc/agent-board/zone-a.env) settings+=("CLAUDE_CONFIG_DIR_ACCT1=${home}/acct1" "CLAUDE_CONFIG_DIR_ACCT2=${home}/acct2" "CLAUDE_ARCHIVE_WAIT_MS=4000") ;;
+            PrivateTmp=yes|RuntimeMaxSec=[0-9]*|WorkingDirectory=/opt/agent-board) ;;
             EnvironmentFile=-/etc/agent-board/zone-a-cursor.env) settings+=("CURSOR_API_KEY=$(<${at("etc/key")})") ;;
             *) exit 97 ;;
           esac
@@ -145,10 +173,12 @@ function fixture(t, { seatHost = true, demo = {}, other = {} } = {}) {
   const env = {
     PATH: at("bin"), HOME: at("home"), TMPDIR: at("tmp"), BOARD_PRIVATE_CONFIG: at("config.json"), BOARD_URL: url, TOKEN_ADMIN: token,
     TRUST_ZONE: "zone-a", NODE_OPTIONS: "--import=" + pathToFileURL(at("mock.mjs")).href, USER: "someone",
+    CLAUDE_CONFIG_DIR_ACCT1: at(seatHost ? "server" : "home", "acct1"), CLAUDE_CONFIG_DIR_ACCT2: at(seatHost ? "server" : "home", "acct2"),
+    CLAUDE_ARCHIVE_WAIT_MS: "4000",
     ...(!seatHost && { CURSOR_AGENTS_FILE: "var/zone-a/cursor-agents.json", CURSOR_API_KEY: key }),
   };
   const run = (program, args, extra = {}) => new Promise(done => {
-    execFile(program, args, { cwd: dir, env: { ...env, ...extra }, encoding: "utf8", timeout: 60_000 }, (error, stdout, stderr) => {
+    execFile(program, args, { cwd: dir, env: { ...env, ...extra }, encoding: "utf8", timeout: 120_000 }, (error, stdout, stderr) => {
       const output = stdout + stderr;
       for (const secret of [token, key, "secret-host", "private detail"]) assert.ok(!output.includes(secret), output);
       assert.deepEqual(readdirSync(at("tmp")), []);
@@ -192,7 +222,97 @@ const boardOnly = " (on the board now, no matching launch record)";
 const bothAtDeletion = " (on the board at deletion, started for this project)";
 const startedOnly = " (started for this project)";
 
-describe("swarm-delete and what a project leaves behind", { concurrency: 4, timeout: 90_000 }, () => {
+describe("swarm-delete and what a project leaves behind", { concurrency: 4, timeout: 180_000 }, () => {
+  test("a deletion names the bots that sat there, and which of them have nothing left in the zone", async t => {
+    const seat = name => ({ agent_id: name, harness: "bot", session_id: null, status: "idle", updated_at: 0 });
+    const f = fixture(t, { demo: { agents: [seat("eng"), seat("mkt")] }, other: { agents: [seat("mkt")] } });
+    for (const args of [[], CONFIRM]) {
+      const { status, output } = await f.remove(...args);
+      assert.equal(status, 0, output);
+      assert.ok(output.includes('Bot           eng has no other seat in this zone. After the deletion, remove its key and its address, see "Remove a bot" in SETUP.md.\n'), output);
+      assert.ok(output.includes("Bot           mkt also has a seat in the project other, so its key and its address stay.\n"), output);
+      assert.doesNotMatch(output, /(eng|mkt): /);
+    }
+    // What counts is how it stands after the deletion.
+    const late = fixture(t, { demo: { agents: [seat("eng")] } }), code = await late.shown();
+    late.touch("next-agents-other", JSON.stringify([seat("eng")]));
+    assert.match((await late.remove(...CONFIRM, ...code)).output, /Bot +eng also has a seat in the project other, so its key and its address stay\.\n/);
+    for (const file of ["then-no-list", "then-no-agents"]) {
+      const unknown = fixture(t, { demo: { agents: [seat("eng")] } });
+      unknown.touch(file);
+      const { output } = await unknown.remove(...CONFIRM);
+      assert.match(output, /Bot +eng can have another seat in this zone, but that can't be checked now\./);
+      assert.doesNotMatch(output, /has no other seat/);
+    }
+  });
+
+  test("a Claude session that does not confirm stays for a person, and the deletion still finishes", async t => {
+    const f = fixture(t);
+    f.touch("claude-fail");
+    const done = await f.remove(...CONFIRM);
+    assert.equal(done.status, 0, done.output);
+    assert.ok(done.output.includes(`Claude archive not confirmed. A person opens https://claude.ai/code/${session.claude1}`), done.output);
+    assert.doesNotMatch(done.output, /Archived the Claude session/);
+    const calls = f.events().filter(line => line.startsWith("claude:"));
+    assert.ok(calls.length <= 6, calls.join("\n"));
+    for (const line of calls) {
+      const [, dir, id] = line.split(" ");
+      assert.ok(dir.endsWith(id === session.claude2 ? "/acct2" : "/acct1"), line);
+    }
+  });
+
+  test("a Claude session that archives after a few seconds is confirmed, and one that never archives is not", async t => {
+    const late = fixture(t);
+    const done = await late.remove(...CONFIRM);
+    assert.equal(done.status, 0, done.output);
+    for (const id of [session.claude1, session.claude1Old, session.claude2]) {
+      assert.ok(done.output.includes(`Archived the Claude session ${id}\n`), done.output);
+      assert.ok(late.events().some(line => line.startsWith("claude:") && line.includes(id) && line.includes(id === session.claude2 ? "/acct2 " : "/acct1 ")), late.events().join("\n"));
+      const text = readFileSync(late.at("claude-text-" + id), "utf8");
+      assert.match(text, new RegExp(`Archive exactly the session ${id}, which is this one`));
+      assert.match(text, /The project of this session is gone, and its operator has approved archiving this session/);
+      assert.ok(text.trim().split("\n").every(line => line.includes(id)), text);
+    }
+    late.cleared();
+
+    const never = fixture(t);
+    never.touch("claude-never");
+    const held = await never.remove(...CONFIRM);
+    assert.equal(held.status, 0, held.output);
+    assert.doesNotMatch(held.output, /Archived the Claude session/);
+    assert.ok(held.output.includes(`Claude archive not confirmed. A person opens https://claude.ai/code/${session.claude1}`), held.output);
+    never.cleared();
+  });
+
+  test("a hanging Claude command is stopped, three sessions start together, and the cleanup still finishes", async t => {
+    const hang = fixture(t);
+    hang.touch("claude-hang");
+    const started = Date.now();
+    const stuck = await hang.remove(...CONFIRM);
+    assert.equal(stuck.status, 0, stuck.output);
+    assert.ok(Date.now() - started >= 20_000, "the hanging command was not waited out");
+    assert.ok(Date.now() - started < 90_000, "the hang was not left running");
+    assert.doesNotMatch(stuck.output, /Archived the Claude session/);
+    hang.cleared();
+
+    const many = fixture(t);
+    const together = await many.remove(...CONFIRM);
+    assert.equal(together.status, 0, together.output);
+    const first = many.events().filter(line => line.startsWith("claude:")).map(line => Number(line.trim().split(" ").at(-1)));
+    assert.ok(first.length >= 3, first.join(" "));
+    assert.ok(Math.max(...first.slice(0, 3)) - Math.min(...first.slice(0, 3)) < 1500, first.join(" "));
+    many.cleared();
+  });
+
+  test("the production wait for a Claude check is 90 seconds, and each call has 20", () => {
+    const clear = readFileSync("scripts/swarm-clear.mjs", "utf8");
+    const remove = readFileSync("scripts/swarm-delete.sh", "utf8");
+    assert.match(clear, /CLAUDE_ARCHIVE_WAIT_MS === undefined \? 90_000/);
+    assert.match(clear, /child\.kill\("SIGKILL"\)/);
+    assert.match(clear, /20_000/);
+    assert.match(remove, /\+ \(claude \? 130 : 0\)/);
+  });
+
   for (const seatHost of [true, false]) {
     test(`a deletion shows and then clears what is left on ${seatHost ? "the seat host" : "this computer"}`, async t => {
       const f = fixture(t, { seatHost, demo: { status: "active" } });
@@ -203,7 +323,7 @@ describe("swarm-delete and what a project leaves behind", { concurrency: 4, time
       const preview = await f.remove("--archive", "--directory", f.at("local"));
       assert.equal(preview.status, 0, preview.output);
       for (const [seat, id] of [["claude1", session.claude1], ["claude1", session.claude1Old], ["claude2", session.claude2]]) {
-        assert.ok(preview.output.includes(`  ${seat}: ${id}${id === session.claude1Old ? startedOnly : bothSources}\n    An agent or a person with the same Claude account archives it. An agent never archives its own session.\n`), preview.output);
+        assert.ok(preview.output.includes(`  ${seat}: ${id}${id === session.claude1Old ? startedOnly : bothSources}\n    This command tries to archive it and checks the result. If unconfirmed, a person checks https://claude.ai/code/${id}\n`), preview.output);
       }
       assert.ok(preview.output.includes(`  codex: ${session.codex}${bothSources}\n    This command tries to archive it and checks the result. If unconfirmed, a person checks https://chatgpt.com/local/${session.codex}\n`));
       assert.ok(preview.output.includes(`  cursor: ${session.cursor}${bothSources}\n    This command archives it.\n`));
@@ -216,10 +336,13 @@ describe("swarm-delete and what a project leaves behind", { concurrency: 4, time
       const done = await f.remove("--archive", "--directory", f.at("local"), ...CONFIRM);
       assert.equal(done.status, 0, done.output);
       assert.doesNotMatch(done.output, /This command archives it/);
-      assert.ok(done.output.includes(`Cleared on ${place}: its launch records and its saved Cursor agent.\nArchived the Codex thread ${session.codex}\nArchived the Cursor agent ${session.cursor}\n`), done.output);
+      assert.ok(done.output.includes(`Archived the Claude session ${session.claude1}\n`), done.output);
+      assert.ok(done.output.includes(`Archived the Claude session ${session.claude2}\n`), done.output);
+      assert.ok(done.output.includes(`Cleared on ${place}: its launch records and its saved Cursor agent.\n`), done.output);
+      assert.ok(done.output.includes(`Archived the Codex thread ${session.codex}\nArchived the Cursor agent ${session.cursor}\n`), done.output);
       for (const id of [session.claude1, session.claude1Old, session.claude2, session.codex]) assert.ok(done.output.includes(id));
       // Nothing is archived or cleared before the board has confirmed the deletion.
-      assert.deepEqual(f.events().slice(look.length), [...look, "board: POST /api/projects/demo/archive", deleted, ...clear,
+      assert.deepEqual(f.events().slice(look.length).filter(line => !line.startsWith("claude:")), [...look, "board: POST /api/projects/demo/archive", deleted, ...clear,
         `codex: resume --cloud ${session.codex}`, archiveCursor]);
       assert.ok(done.output.includes(`Archived the Codex thread ${session.codex}\n`), done.output);
       f.cleared();
@@ -267,7 +390,7 @@ describe("swarm-delete and what a project leaves behind", { concurrency: 4, time
     f.cleared();
     assert.doesNotMatch(last.output, /This command archives it/);
     assert.ok(last.output.includes(`Archived the Cursor agent ${session.cursor}`));
-    assert.equal(f.events().at(-1), archiveCursor);
+    assert.ok(f.events().includes(archiveCursor));
   });
 
   test("a connection that breaks while clearing is reported, and repeating it does no harm", async t => {
@@ -351,7 +474,7 @@ describe("swarm-delete and what a project leaves behind", { concurrency: 4, time
       assert.equal(done.status, 3, done.output);
       assert.match(done.output, /Not confirmed: something of the project can still be on the seat host/, what);
       // Not even the old Cursor agent is archived, because the preview no longer fits.
-      assert.deepEqual(f.events(), ["seat host: look", deleted, "seat host: clear"], what);
+      assert.deepEqual(f.events().filter(line => !line.startsWith("claude:")), ["seat host: look", deleted, "seat host: clear"], what);
       assert.deepEqual(readdirSync(join(f.launches, "demo")).sort(), ["claude1", "claude2", "codex", "cursor", "lock"]);
       assert.ok(JSON.parse(readFileSync(f.agentsFile, "utf8")).demo, what);
     }
@@ -359,7 +482,7 @@ describe("swarm-delete and what a project leaves behind", { concurrency: 4, time
     const g = fixture(t);
     g.touch("saved-meanwhile", JSON.stringify({ demo: { cursor: session.otherCursor } }));
     assert.equal((await g.remove(...CONFIRM)).status, 3);
-    assert.deepEqual(g.events().slice(-2), ["seat host: clear", archiveCursor]);
+    assert.deepEqual(g.events().filter(line => !line.startsWith("claude:")).slice(-2), ["seat host: clear", archiveCursor]);
     assert.deepEqual(JSON.parse(readFileSync(g.agentsFile, "utf8")), { demo: { cursor: session.otherCursor } });
     assert.ok(existsSync(join(g.launches, "demo/claude1")));
     // The first launch of the new project, where the old one had left nothing.
@@ -419,7 +542,7 @@ describe("swarm-delete and what a project leaves behind", { concurrency: 4, time
     const done = await f.remove(...CONFIRM);
     assert.equal(done.status, 0, done.output);
     assert.ok(done.output.includes(`  cursor: ${session.cursor}${bothAtDeletion}\n    Stays, because it's also the saved Cursor agent of another project.\n`), done.output);
-    assert.doesNotMatch(done.output, /cursor\.com|Archived the/);
+    assert.doesNotMatch(done.output, /cursor\.com|Archived the Cursor/);
     // The same if that only became true while the project was deleted.
     const g = fixture(t);
     g.touch("before-clear", `echo '{"demo":{"cursor":"${session.cursor}"},"demo-2":{"cursor":"${session.cursor}"}}' > ${g.agentsFile}`);
@@ -427,7 +550,7 @@ describe("swarm-delete and what a project leaves behind", { concurrency: 4, time
     assert.equal(late.status, 0, late.output);
     assert.ok(late.output.includes(`The Cursor agent ${session.cursor} stays, because it's also the saved Cursor agent of another project\n`), late.output);
     for (const h of [f, g]) {
-      assert.deepEqual(h.events(), ["seat host: look", deleted, "seat host: clear"]);
+      assert.deepEqual(h.events().filter(line => !line.startsWith("claude:")), ["seat host: look", deleted, "seat host: clear"]);
       assert.deepEqual(JSON.parse(readFileSync(h.agentsFile, "utf8")), { "demo-2": { cursor: session.cursor } });
     }
   });
@@ -444,7 +567,9 @@ describe("swarm-delete and what a project leaves behind", { concurrency: 4, time
       const done = await f.remove(...options, ...CONFIRM, ...code);
       assert.equal(done.status, 0, done.output);
       for (const id of [session.cursor, session.claude1, session.codex]) assert.ok(done.output.includes(stays(id, mode === "delete" ? bothAtDeletion : startedOnly)), done.output);
-      assert.ok(done.output.includes(`claude1: ${session.claude1Old}${startedOnly}\n    An agent or a person`));
+      assert.ok(done.output.includes(`Archived the Claude session ${session.claude1Old}\n`), done.output);
+      assert.ok(done.output.includes(`claude1: ${session.claude1}${mode === "delete" ? bothAtDeletion : startedOnly}\n    Stays, because it also works in the project other.`));
+      assert.doesNotMatch(done.output, new RegExp(`claude1: ${session.claude1} \\([^\\n]+\\)\\n    A person opens https://claude\\.ai/code/`));
       assert.doesNotMatch(done.output, /This command archives|cursor\.com/);
       assert.ok(!f.attempted() && !f.events().includes(archiveCursor));
       f.cleared();
@@ -519,9 +644,11 @@ describe("swarm-delete and what a project leaves behind", { concurrency: 4, time
     for (const id of [`claude1: ${session.claude1}`, `cursor: ${session.cursor}`]) {
       assert.ok(done.output.includes(`  ${id}${bothAtDeletion}\n    Stays, because it also works in the project other.\n`), done.output);
     }
-    assert.ok(done.output.includes("  claude2: session_by_hand (on the board at deletion, no matching launch record)\n    An agent or a person"));
+    assert.ok(done.output.includes("  claude2: session_by_hand (on the board at deletion, no matching launch record)\n"));
+    assert.ok(done.output.includes("Archived the Claude session session_by_hand\n"), done.output);
+    assert.doesNotMatch(done.output, /claude1: .*claude\.ai\/code/);
     assert.ok(done.output.includes("  codex: registered without a usable session ID\n    A person looks for it"));
-    assert.deepEqual(f.events(), ["seat host: look", deleted, "seat host: clear"]);
+    assert.deepEqual(f.events().filter(line => !line.startsWith("claude:")), ["seat host: look", deleted, "seat host: clear"]);
     f.cleared();
     // If another project's agents can't be read, nobody knows which sessions have to stay.
     for (const status of ["500", "200"]) {
@@ -674,6 +801,47 @@ describe("swarm-delete and what a project leaves behind", { concurrency: 4, time
       assert.doesNotMatch(done.output, /Archived the Codex thread/);
       assert.equal(existsSync(join(f.home, "calls")), !["old", "invalid"].includes(scenario));
     }
+  });
+
+  test("a Claude session that another project starts to use after the preview stays, and nobody is told to archive it", async t => {
+    for (const [when, change] of [
+      ["launch", f => `printf '%s\\n' ${session.claude1} >> ${join(f.launches, "demo-2/claude1")}`],
+      ["unknown", f => `printf 'partial' >> ${join(f.launches, "demo-2/claude1")}`],
+    ]) {
+      const f = fixture(t);
+      f.touch("before-clear", change(f));
+      const done = await f.remove(...CONFIRM);
+      assert.equal(done.status, 0, done.output);
+      assert.ok(!f.events().some(line => line.startsWith("claude:") && line.split(" ").includes(session.claude1)), f.events().join("\n"));
+      assert.doesNotMatch(done.output, new RegExp(`Claude archive not confirmed\\. A person opens https://claude\\.ai/code/${session.claude1} and`));
+      if (when === "launch") {
+        assert.ok(done.output.includes(`The Claude session ${session.claude1} stays, because it's also in another project's launch records.\n`), done.output);
+      } else {
+        assert.ok(done.output.includes(`The Claude session ${session.claude1} was not archived. Check for other projects before archiving at https://claude.ai/code/${session.claude1}\n`), done.output);
+      }
+      f.cleared();
+    }
+  });
+
+  test("a session that another project records during the wait is not asked or archived again", async t => {
+    const f = fixture(t);
+    f.touch("claude-share-" + session.claude1, join(f.launches, "demo-2/claude1"));
+    const done = await f.remove(...CONFIRM);
+    assert.equal(done.status, 0, done.output);
+    assert.equal(f.events().filter(line => line.startsWith("claude:") && line.split(" ").includes(session.claude1)).length, 1, f.events().join("\n"));
+    assert.ok(done.output.includes(`The Claude session ${session.claude1} stays, because it's also in another project's launch records.\n`), done.output);
+    assert.doesNotMatch(done.output, new RegExp(`Claude archive not confirmed\\. A person opens https://claude\\.ai/code/${session.claude1} and`));
+    f.cleared();
+
+    const g = fixture(t);
+    g.touch("claude-share-codex");
+    writeFileSync(join(g.home, "scenario"), "already");
+    const late = await g.remove(...CONFIRM);
+    assert.equal(late.status, 0, late.output);
+    assert.ok(!g.attempted(), "Codex was opened after another project recorded the thread");
+    assert.ok(late.output.includes(`The Codex thread ${session.codex} stays, because it's also in another project's launch records.\n`), late.output);
+    assert.match(readFileSync(join(g.launches, "demo-2/codex"), "utf8"), new RegExp(session.codex));
+    assert.ok(!existsSync(join(g.launches, "demo")));
   });
 
   test("another project's Codex launch record blocks archiving, even after the preview", async t => {

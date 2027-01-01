@@ -1,10 +1,11 @@
 # Project template
 
 [BRAIN.md](BRAIN.md) keeps project goals, decisions, and progress in Git.
-[BOARD.md](BOARD.md) tells agents how to coordinate on the shared board.
-[scripts/board.sh](scripts/board.sh) reads and writes the board for agents that use REST, such as Codex.
-[AGENTS.md](AGENTS.md) points to the board instructions. [CLAUDE.md](CLAUDE.md) holds project rules and Compact Instructions.
-[The shared rules](.claude/rules/board.md) say when a builder may start an extra session, and its limits.
+[.board/BOARD.md](.board/BOARD.md) tells agents how to coordinate on the shared board.
+[.board/board.sh](.board/board.sh) reads and writes the board for agents that use REST, such as Codex.
+[.board/REST.md](.board/REST.md) has the same calls by hand, if the script can't run.
+[AGENTS.md](AGENTS.md) points to the board instructions. The project's own rules go there, too.
+[The shared rules](.board/claude-rules.md) say when a builder may start an extra session, and its limits.
 
 ## 60-second spin-up
 
@@ -22,7 +23,7 @@ connector. Supply `TOKEN_ADMIN` to the bootstrap script through your secret stor
    If the project may become public, use a release without private starter files
    and pass `--board-url-from-env` from the start. Set `BOARD_URL` in each REST
    agent's trusted environment.
-3. In the new repository, verify the six coordinates in [BOARD.md](BOARD.md),
+3. In the new repository, verify the six values in [agent-board.json](agent-board.json),
    fill in the goal and success criteria in [BRAIN.md](BRAIN.md), and replace
    `README.md` with documentation for the new project. Push both, then start the
    agents with `scripts/swarm-launch.mjs`, as "Launch the agents" in `SETUP.md`
@@ -32,4 +33,4 @@ connector. Supply `TOKEN_ADMIN` to the bootstrap script through your secret stor
 Each project uses the existing Worker in its trust zone, so setup requires
 **zero Cloudflare redeploys**. Only non-secret coordinates belong in Git.
 
-The launcher fills in the `BOARD.md` placeholders when it creates the project.
+The six values are filled in when the project is created.

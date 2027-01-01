@@ -1,13 +1,13 @@
-import { AGENT_IDS } from "./rules.mjs";
+import { AGENT_IDS, isBot, type Bot } from "./rules.mjs";
 
-export type AgentId = typeof AGENT_IDS[number];
+export type AgentId = typeof AGENT_IDS[number] | Bot;
 // The viewer is optional. It can only read the zone's overview.
 const identities = [...AGENT_IDS, "admin", "poller", "viewer"] as const;
-export type Identity = typeof identities[number];
-export type Secrets = Partial<Record<`TOKEN_${Uppercase<Identity>}`, string>>;
+export type Identity = typeof identities[number] | Bot;
+export type Secrets = Partial<Record<`TOKEN_${string}`, string>>;
 
 export function isAgent(identity: Identity): identity is AgentId {
-  return (AGENT_IDS as readonly string[]).includes(identity);
+  return (AGENT_IDS as readonly string[]).includes(identity) || isBot(identity);
 }
 
 async function digest(token: string) {
@@ -41,11 +41,16 @@ export function bearerToken(req: Request) {
 
 export async function authenticate(bearer: string | undefined, env: Secrets): Promise<Identity | Response> {
   let invalid = false;
-  const configured = identities.flatMap(id => {
-    const token = env[`TOKEN_${id.toUpperCase()}` as keyof Secrets];
+  const bots = Object.keys(env).map(key => /^TOKEN_([A-Z0-9]+)$/.exec(key)?.[1]?.toLowerCase()).filter(isBot);
+  const configured = [...identities, ...bots].flatMap(id => {
+    const token = env[`TOKEN_${id.toUpperCase()}`];
     if (!token) return [];
     // A token with any whitespace, a comma, or a non-printable character can never match a bearer credential.
-    if (!/^[!-~]+$/.test(token) || token.includes(",")) invalid = true;
+    if (!/^[!-~]+$/.test(token) || token.includes(",")) {
+      // A bot's locks out only this bot.
+      if (isBot(id)) return [];
+      invalid = true;
+    }
     return token.trim() ? [{ id, token }] : [];
   });
   const ids = configured.map(c => c.id);

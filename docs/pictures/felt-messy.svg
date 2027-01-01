@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 720" width="1200" height="720" role="img" aria-labelledby="t d" font-family="Inter, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+  <title id="t">Nothing was broken. It just felt messy.</title>
+  <desc id="d">Before: eight of the files in a project, as an example, ours and yours all mixed up. BOARD.md even had your values in the middle of our text. One command sorts them. Now they're cleanly separated. Yours: AGENTS.md with one line from us, agent-board.json with your values, CLAUDE.md if you want one, your scripts and your code. Ours: the folder .board/ with all our rules and scripts, two small files outside of it that lead there, two hooks, and a few lines in AGENTS.md and .gitignore. Now anybody can see what they may change, and what an update replaces.</desc>
+  <defs><marker id="n" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0 10 5 0 10z" fill="#22304a"/></marker></defs>
+  <rect width="1200" height="720" fill="#fff"/>
+  <text x="56" y="64" font-size="36" font-weight="700" fill="#1d2430" text-anchor="start">Nothing was broken. It just felt messy.</text>
+  <text x="56" y="100" font-size="21" font-weight="400" fill="#5a6576" text-anchor="start">Whose file is this? In our own projects, we couldn't tell.</text>
+  <rect x="962" y="86" width="18" height="18" rx="5" fill="#ffefd9" stroke="#eda53c" stroke-width="1.5"/>
+  <text x="989" y="100.5" font-size="17" font-weight="400" fill="#5a6576" text-anchor="start">yours</text>
+  <rect x="1068" y="86" width="18" height="18" rx="5" fill="#dbe8fb" stroke="#7fa3d6" stroke-width="1.5"/>
+  <text x="1095" y="100.5" font-size="17" font-weight="400" fill="#5a6576" text-anchor="start">ours</text>
+  <rect x="56" y="136" width="488" height="474" rx="16" fill="#f7f9fc" stroke="#c9d1dd" stroke-width="2"/>
+  <text x="80" y="174" font-size="23" font-weight="700" fill="#1d2430" text-anchor="start">Before</text>
+  <text x="520" y="174" font-size="18" font-weight="400" fill="#5a6576" text-anchor="end">all mixed up</text>
+  <rect x="76" y="194" width="448" height="42" rx="10" fill="#fff" stroke="#d3dbe7" stroke-width="1.5"/>
+  <text x="92" y="221" font-size="16" font-weight="600" fill="#1d2430" text-anchor="start" font-family="ui-monospace, Consolas, Menlo, monospace">BOARD.md</text>
+  <rect x="274" y="200" width="56" height="30" rx="8" fill="#dbe8fb" stroke="#7fa3d6" stroke-width="1.2"/>
+  <text x="302.0" y="220.5" font-size="15.5" font-weight="600" fill="#1f4276" text-anchor="middle">ours</text>
+  <rect x="335" y="200" width="116" height="30" rx="8" fill="#ffefd9" stroke="#eda53c" stroke-width="1.2"/>
+  <text x="393.0" y="220.5" font-size="15.5" font-weight="600" fill="#7a4d0b" text-anchor="middle">your values</text>
+  <rect x="456" y="200" width="54" height="30" rx="8" fill="#dbe8fb" stroke="#7fa3d6" stroke-width="1.2"/>
+  <text x="483.0" y="220.5" font-size="15.5" font-weight="600" fill="#1f4276" text-anchor="middle">ours</text>
+  <rect x="76" y="244" width="448" height="42" rx="10" fill="#fff" stroke="#d3dbe7" stroke-width="1.5"/>
+  <text x="92" y="271" font-size="16" font-weight="600" fill="#1d2430" text-anchor="start" font-family="ui-monospace, Consolas, Menlo, monospace">AGENTS.md</text>
+  <rect x="412" y="250" width="98" height="30" rx="8" fill="#ffefd9" stroke="#eda53c" stroke-width="1.2"/>
+  <text x="461.0" y="270.5" font-size="15.5" font-weight="600" fill="#7a4d0b" text-anchor="middle">yours</text>
+  <rect x="76" y="294" width="448" height="42" rx="10" fill="#fff" stroke="#d3dbe7" stroke-width="1.5"/>
+  <text x="92" y="321" font-size="16" font-weight="600" fill="#1d2430" text-anchor="start" font-family="ui-monospace, Consolas, Menlo, monospace">scripts/board.sh</text>
+  <rect x="412" y="300" width="98" height="30" rx="8" fill="#dbe8fb" stroke="#7fa3d6" stroke-width="1.2"/>
+  <text x="461.0" y="320.5" font-size="15.5" font-weight="600" fill="#1f4276" text-anchor="middle">ours</text>
+  <rect x="76" y="344" width="448" height="42" rx="10" fill="#fff" stroke="#d3dbe7" stroke-width="1.5"/>
+  <text x="92" y="371" font-size="16" font-weight="600" fill="#1d2430" text-anchor="start" font-family="ui-monospace, Consolas, Menlo, monospace">scripts/build.sh</text>
+  <rect x="412" y="350" width="98" height="30" rx="8" fill="#ffefd9" stroke="#eda53c" stroke-width="1.2"/>
+  <text x="461.0" y="370.5" font-size="15.5" font-weight="600" fill="#7a4d0b" text-anchor="middle">yours</text>
+  <rect x="76" y="394" width="448" height="42" rx="10" fill="#fff" stroke="#d3dbe7" stroke-width="1.5"/>
+  <text x="92" y="421" font-size="16" font-weight="600" fill="#1d2430" text-anchor="start" font-family="ui-monospace, Consolas, Menlo, monospace">.claude/rules/board.md</text>
+  <rect x="412" y="400" width="98" height="30" rx="8" fill="#dbe8fb" stroke="#7fa3d6" stroke-width="1.2"/>
+  <text x="461.0" y="420.5" font-size="15.5" font-weight="600" fill="#1f4276" text-anchor="middle">ours</text>
+  <rect x="76" y="444" width="448" height="42" rx="10" fill="#fff" stroke="#d3dbe7" stroke-width="1.5"/>
+  <text x="92" y="471" font-size="16" font-weight="600" fill="#1d2430" text-anchor="start" font-family="ui-monospace, Consolas, Menlo, monospace">scripts/handover.sh</text>
+  <rect x="412" y="450" width="98" height="30" rx="8" fill="#dbe8fb" stroke="#7fa3d6" stroke-width="1.2"/>
+  <text x="461.0" y="470.5" font-size="15.5" font-weight="600" fill="#1f4276" text-anchor="middle">ours</text>
+  <rect x="76" y="494" width="448" height="42" rx="10" fill="#fff" stroke="#d3dbe7" stroke-width="1.5"/>
+  <text x="92" y="521" font-size="16" font-weight="600" fill="#1d2430" text-anchor="start" font-family="ui-monospace, Consolas, Menlo, monospace">CLAUDE.md</text>
+  <rect x="412" y="500" width="98" height="30" rx="8" fill="#ffefd9" stroke="#eda53c" stroke-width="1.2"/>
+  <text x="461.0" y="520.5" font-size="15.5" font-weight="600" fill="#7a4d0b" text-anchor="middle">yours</text>
+  <rect x="76" y="544" width="448" height="42" rx="10" fill="#fff" stroke="#d3dbe7" stroke-width="1.5"/>
+  <text x="92" y="571" font-size="16" font-weight="600" fill="#1d2430" text-anchor="start" font-family="ui-monospace, Consolas, Menlo, monospace">.board/REST.md</text>
+  <rect x="412" y="550" width="98" height="30" rx="8" fill="#dbe8fb" stroke="#7fa3d6" stroke-width="1.2"/>
+  <text x="461.0" y="570.5" font-size="15.5" font-weight="600" fill="#1f4276" text-anchor="middle">ours</text>
+  <path d="M560 372H634" stroke="#22304a" stroke-width="4" fill="none" marker-end="url(#n)"/>
+  <text x="600" y="325" font-size="17" font-weight="700" fill="#1d2430" text-anchor="middle">one</text>
+  <text x="600" y="347" font-size="17" font-weight="700" fill="#1d2430" text-anchor="middle">command</text>
+  <text x="600" y="408" font-size="17" font-weight="700" fill="#1d2430" text-anchor="middle">sorts it</text>
+  <rect x="656" y="136" width="488" height="474" rx="16" fill="#f7f9fc" stroke="#c9d1dd" stroke-width="2"/>
+  <text x="680" y="174" font-size="23" font-weight="700" fill="#1d2430" text-anchor="start">Now</text>
+  <text x="1120" y="174" font-size="18" font-weight="400" fill="#5a6576" text-anchor="end">cleanly separated</text>
+  <rect x="676" y="194" width="448" height="222" rx="12" fill="#ffefd9" stroke="#eda53c" stroke-width="2"/>
+  <text x="696" y="228" font-size="20" font-weight="700" fill="#7a4d0b" text-anchor="start">Yours</text>
+  <text x="1104" y="228" font-size="16" font-weight="400" fill="#7a4d0b" text-anchor="end">your part stays yours</text>
+  <rect x="692" y="244" width="416" height="34" rx="7" fill="#fff" stroke="#f3cf98" stroke-width="1"/>
+  <text x="706" y="266.5" font-size="15.5" font-weight="600" fill="#1d2430" text-anchor="start" font-family="ui-monospace, Consolas, Menlo, monospace">AGENTS.md</text>
+  <text x="1096" y="266.5" font-size="15.5" font-weight="400" fill="#5a6576" text-anchor="end">your rules, plus one line from us</text>
+  <rect x="692" y="285" width="416" height="34" rx="7" fill="#fff" stroke="#f3cf98" stroke-width="1"/>
+  <text x="706" y="307.5" font-size="15.5" font-weight="600" fill="#1d2430" text-anchor="start" font-family="ui-monospace, Consolas, Menlo, monospace">agent-board.json</text>
+  <text x="1096" y="307.5" font-size="15.5" font-weight="400" fill="#5a6576" text-anchor="end">your values</text>
+  <rect x="692" y="326" width="416" height="34" rx="7" fill="#fff" stroke="#f3cf98" stroke-width="1"/>
+  <text x="706" y="348.5" font-size="15.5" font-weight="600" fill="#1d2430" text-anchor="start" font-family="ui-monospace, Consolas, Menlo, monospace">CLAUDE.md</text>
+  <text x="1096" y="348.5" font-size="15.5" font-weight="400" fill="#5a6576" text-anchor="end">only if you want one</text>
+  <rect x="692" y="367" width="416" height="34" rx="7" fill="#fff" stroke="#f3cf98" stroke-width="1"/>
+  <text x="706" y="389.5" font-size="15.5" font-weight="600" fill="#1d2430" text-anchor="start" font-family="ui-monospace, Consolas, Menlo, monospace">scripts/, and your code</text>
+  <rect x="676" y="432" width="448" height="160" rx="12" fill="#dbe8fb" stroke="#7fa3d6" stroke-width="2"/>
+  <text x="696" y="466" font-size="20" font-weight="700" fill="#1f4276" text-anchor="start">Ours</text>
+  <text x="1104" y="466" font-size="16" font-weight="400" fill="#1f4276" text-anchor="end">an update replaces it</text>
+  <rect x="692" y="482" width="416" height="48" rx="7" fill="#fff" stroke="#7fa3d6" stroke-width="1.5"/>
+  <text x="706" y="512" font-size="18" font-weight="700" fill="#1d2430" text-anchor="start" font-family="ui-monospace, Consolas, Menlo, monospace">.board/</text>
+  <text x="1096" y="511.5" font-size="16" font-weight="400" fill="#5a6576" text-anchor="end">all our rules and scripts</text>
+  <text x="696" y="561" font-size="16" font-weight="400" fill="#1f4276" text-anchor="start">Outside of it: two small files, two hooks,</text>
+  <text x="696" y="581" font-size="16" font-weight="400" fill="#1f4276" text-anchor="start">and a few lines in AGENTS.md and .gitignore.</text>
+  <rect x="56" y="634" width="1088" height="58" rx="14" fill="#22304a" stroke="#22304a" stroke-width="0"/>
+  <text x="600" y="670" font-size="18.5" font-weight="600" fill="#fff" text-anchor="middle">Now anybody can see what they may change, and what an update replaces.</text>
+</svg>

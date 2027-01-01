@@ -659,7 +659,7 @@ test("hard delete closes the old board to late calls, even after the project ID 
     ]) {
       assert.deepEqual(await direct(action, input, old, 409), { error: "project_archived" });
     }
-    assert.deepEqual(await direct("agents", undefined, old), { agents: [] });
+    assert.deepEqual(await direct("agents", undefined, old), { agents: [], lead: "cos" });
     assert.deepEqual(await direct("read", { ack_through: 99 }, old), empty);
   }
   const archived = await request("admin", p + "/archive", {});
@@ -675,7 +675,7 @@ test("hard delete closes the old board to late calls, even after the project ID 
 
   assert.equal((await create()).status, "active");
   assert.notEqual(await direct("address"), old);
-  assert.deepEqual(await request("admin", p + "/agents"), { agents: [] });
+  assert.deepEqual(await request("admin", p + "/agents"), { agents: [], lead: "cos" });
   assert.deepEqual(await request("codex", p + "/posts"), { board_notice: boardNotice, ...empty });
   const agent = await request("codex", p + "/agents", { harness: "codex" });
   assert.equal(agent.last_read_seq, 0);
@@ -695,7 +695,7 @@ test("hard delete closes the old board to late calls, even after the project ID 
   for (const path of ["/agents", "/posts"]) {
     assert.deepEqual(await request("codex", p + path, undefined, 404), { error: "project_not_found" });
   }
-  assert.deepEqual(await request("admin", p + "/agents"), { agents: [] });
+  assert.deepEqual(await request("admin", p + "/agents"), { agents: [], lead: "cos" });
   assert.deepEqual((await request("admin", p + "/posts")).posts, []);
   await request("admin", projects, { project_id }, 409);
   await direct("post", { to: "all", body: "late" }, undefined, 409);

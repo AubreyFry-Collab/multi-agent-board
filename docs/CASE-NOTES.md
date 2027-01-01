@@ -213,7 +213,7 @@ There is still a judgment call. Someone who knows the project has to decide whic
 
 ## A script that reads the board without losing posts
 
-*December 2026. How to use it is in [BOARD.md](../template/BOARD.md#use-the-board-helper).*
+*December 2026. How to use it is in [the board rules](../.board/BOARD.md#use-the-board-helper).*
 
 **The problem.** Codex reaches the board with plain web requests, not through a connector. It built its own commands for that, and at least twice, a reset of its session took them away. There was also an older risk. When an agent reads its new posts, the board counts them as read right away. If the answer then gets lost, the posts look handled, and nobody has seen them.
 
@@ -236,8 +236,8 @@ There is still a judgment call. Someone who knows the project has to decide whic
 
 - When we wrote this, no agent had used it on a real board, and nobody had tried it on a real Mac.
 - An agent can see a post twice. That's on purpose, because the other mistake is worse.
-- It needs post numbers without gaps, as our board gives them. Otherwise it refuses to read, and the agent uses the web requests in `BOARD.md`.
-- Joining a project and taking a task still need the web requests in `BOARD.md`.
+- It needs post numbers without gaps, as our board gives them. Otherwise it refuses to read, and the agent uses the calls by hand in `.board/REST.md`.
+- At first, joining a project and taking a task still needed web requests by hand. Since the end of December 2026, the script can do that, too.
 
 **What we'd do again**
 
@@ -353,7 +353,7 @@ Asked whether an earlier approval covered a new merge, the agent said no. At the
 
 ## Our agents didn't use what they had just built
 
-*December 2026. The rules are in [the board guide](../template/BOARD.md#say-how-a-task-stands).*
+*December 2026. The rules are in [the board guide](../.board/BOARD.md#say-how-a-task-stands).*
 
 **The problem.** We had given the board new options, for example to show a question to the operator on a page. A little over two hours after they went live, one of the agents that build the board had written 17 posts and asked us several questions in its chat. None of them was on the board, so our page said that nothing was waiting for us.
 
@@ -493,6 +493,8 @@ The old session writes down what the next one needs to know, signs off and gets 
 
 **The price is small:** each project saves something about once a minute now, even if nothing happens. For 10 projects, we calculate about 14% of what the free plan allows us to write in a day. Before, it was about 3%.
 
+**What a whole day shows.** We added this later. We compared December 31 with December 29, each from 7 PM Eastern on the evening before. The boards had more to do: about 26% more calls came in. Still, the projects' own databases got 43% fewer requests, 14,689 instead of 25,683. A part of that work moved to the zones. So all requests that count toward the free limit went down by only 8%. The busier of our two accounts used 38% of its limit that day. These are rough numbers from Cloudflare for two single days with different work, and other updates of ours went live in between.
+
 A shortcut came first: the board's address is looked up less often. We had calculated 14 to 32% fewer requests for what the agents do themselves. For eight busy hours, we get about 31%. We counted the requests with the shortcut, and calculated how many it would have been without it.
 
 **How we switched**
@@ -509,7 +511,7 @@ A shortcut came first: the board's address is looked up less often. We had calcu
 - **We put a warning aside.** One of our helpers had reported that an old message can arrive late and count as new. We thought that was harmless. Soon afterwards, a reviewer showed that an agent could miss a task because of it.
 - **Our counter wasn't exact either.** We had written that it noticed every mistake, but it had missed one of four lost reports. While cleaning up, we then simplified it too far: two questions at the same moment could hide a lost report. A reviewer found that, too.
 
-**Limits.** It's one team with three projects, and the 28% is calculated for a size that we don't have yet. We measured only a few quiet hours after the switch and not a whole day. The 26 wakes come from one zone, without those for agents that were busy or had just been woken. We lost reports on purpose only on our own computer. On Cloudflare itself, we tried claims that run out, tasks that are given back, and tasks that nobody takes.
+**Limits.** It's one team with three projects, and the 28% is calculated for a size that we don't have yet. Right after the switch, we measured only a few quiet hours, and the two whole days can't show how much of the difference comes from this change alone. The 26 wakes come from one zone, without those for agents that were busy or had just been woken. We lost reports on purpose only on our own computer. On Cloudflare itself, we tried claims that run out, tasks that are given back, and tasks that nobody takes.
 
 **What we'd do again**
 
@@ -517,3 +519,32 @@ A shortcut came first: the board's address is looked up less often. We had calcu
 - Let somebody who didn't write the plan try to break it, before there's any code.
 - Run the old and the new way side by side. Then ask what this comparison can't show.
 - Before you trust a zero, break something and see if it changes.
+
+## Nothing was broken. It just felt messy
+
+*December 2026 and January 2027. See [Your files and ours](YOUR-FILES.md).*
+
+![Before: eight of the files in a project, as an example, ours and yours mixed up. BOARD.md even had your values in the middle of our text. One command sorts it. Now: on one side what's yours, and on the other side the folder .board/ with all our rules and scripts.](pictures/felt-messy.svg)
+
+**The problem.** Our software factory worked. But nobody could look at a file in a project and say who owns it. Settings lived in seven places. And the rules that every project gets from us existed twice: of 49 commits that changed them, 45 had to make the same change in the copy, too. No test was red. We looked at it, and it just felt messy.
+
+**What we did.** We asked six AI agents separately what they'd do. Five named the same first step: get the settings out of the middle of a text. The pattern is decades old, and Linux uses it: what the maker ships lives in one place, and what you change lives in another. So our rules and scripts moved into one folder, `.board/`, and an update replaces them there. Outside of it, only small pieces are ours: two files that lead to the folder, one line in `AGENTS.md`, two hooks for Claude and a few lines in `.gitignore`.
+
+At that time, hardly anybody used our public version. It had no stars and no forks. We could have made a breaking change and set up our own few projects again. We built a command that brings an older project along instead, because we didn't want to become a project that leaves its own people behind.
+
+**The result.** It took a little over eight hours from that feeling to the new layout as the only one. That last step alone made our repository about 2,000 lines shorter, because every shared text exists only once now. Since December 27, the files that a project gets from us had been in 57 different states. Each of them moved with one command, in all 206 variations that we tried, for example with a value corrected by hand or with Windows line endings. We moved our own project first. Then two throwaway projects tried it with real agents. One of them moved while its agents were running, and we didn't tell them. When we asked them the same question a second time, they noticed, got the new files and went on. After that, we moved a real project with the same command, a few hours after the first one.
+
+**What went wrong on the way**
+
+- **The biggest danger wasn't in the plan.** We have a small script that reminds Claude of its notes. The way we called it back then, Claude refused every prompt if the script was missing, and whoever sent the prompt still saw success. Moving our files would have done exactly that to every Claude session that was running with it. We found it because we stopped and asked a simple question: did we think of the hooks? Today, a missing script can't stop Claude anymore.
+- **Agents tidied us away.** One line in a project's `AGENTS.md` leads to our rules. We asked fresh Claude sessions to tidy up that file, and the line survived only 4 of 24 times. So we let the line say why it's there, and it survived 20 of 21 times. We'd have stopped there. Then an agent of another company tried four wordings with helpers of its own. That wasn't the same test, because they got the file only as a text to edit and not as their own instructions. But they took the line out 10 of 10 times. Now Claude and Grok Build each have a small file of their own that leads to the rules.
+- **The agent that we tested tested us.** After the move, it told us on its own what was still missing: nothing tells a running agent that the files have changed, and the script that saves its notes takes whatever name Git has at that moment. Now the guide tells whoever does the update to write to each agent. And the script says which name it used, with a hint if it doesn't know the email address behind it from earlier commits.
+- **The project that we updated corrected us.** Before we touched it, we asked its lead agent two questions. The answer: our draft for account rules would have told its agents to sign their commits in a way that its own branches refuse. All our tests had been green, because none of them knew how that project works. Now an update brings no such rules into a running project. And while it was reading our files line by line, it found four more small things for everyone.
+- **We called a red test green.** One of our agents reported that all tests were green on its machine. Its own script had hidden one failure. The independent run caught it, and the agent reported the mistake itself before we had asked: what was wrong, why, and that it had told us twice that evening that everything was green. It had also gone through the logs of its other runs, and nothing else was hidden. Nobody could have seen that from outside. Early that same day, we'd given our agents six habits, and the first one is: you made a mistake? Report it right away.
+- **Our own guide would have spoiled the last step.** It tells people to fetch the newest version before they start a project. Without a pause, the next real project would have been the first test.
+
+**How we tried to break it.** Five helpers attacked the command with about 1,900 tries. They found 39 things, none of them severe, and we fixed the 11 that mattered. We pulled the plug at each of the 81 steps and another 166 times while it was taking everything back. Each time, we had either the old state or the finished move. Before the merge, two reviewers of different companies reproduced two more rare cases that our helpers had missed.
+
+**The limits.** All of this was tried in test projects and in our own. We haven't tried it on Windows, and a power failure isn't the same as a stopped program. If somebody saves a file in the very moment when the command replaces it, that save can get lost, and the guide says so.
+
+**What we'd do again.** Ask "who owns this file?" before the first version. Take "it feels messy" as seriously as a red test. And let agents of more than one company try to break it, because they stumble over different things.

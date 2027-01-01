@@ -16,12 +16,12 @@ describe("the wake switch, repeated posts and opening several posts", () => {
   });
   after(() => close?.());
 
-  // Every agent is registered but cos, which gets its wakes anyway.
+  // Every agent is registered, also cos: without a seat, a loud post to all doesn't wake it.
   async function create() {
     const id = "p" + ++count;
     const p = `${projects}/${id}`;
     await request("admin", projects, { project_id: id }, 201);
-    for (const seat of seats.filter(s => s !== "cos")) {
+    for (const seat of seats) {
       await request(seat, p + "/agents", {
         harness: seat.startsWith("claude") ? "claude" : seat, status: "idle",
         session_id: seat === "codex" ? crypto.randomUUID() : "session_test",
@@ -139,7 +139,7 @@ describe("the wake switch, repeated posts and opening several posts", () => {
     await b.elapse(14 * MINUTE);
     await b.send("codex", "claude2", { wake: false });
     assert.deepEqual(await feed(), {});
-    // Also cos, which isn't registered. The post to all stays quiet for good.
+    // Also cos. The post to all stays quiet for good.
     await b.elapse(MINUTE);
     assert.deepEqual(await feed(), { claude2: 1, cos: 2 });
     // The oldest one decides, so the next quiet post is no new wake.
@@ -451,6 +451,6 @@ describe("the wake switch, repeated posts and opening several posts", () => {
     const send = tools.find(t => t.name === "board_post");
     assert.deepEqual(send.inputSchema.properties.wake, { type: "boolean" });
     assert.deepEqual(send.inputSchema.required, ["project_id", "to", "body"]);
-    assert.match(send.description, /true with all wakes every agent but you.*never use it for a question, a task or a stop.*duplicate: true/);
+    assert.match(send.description, /true with all wakes everyone else who has a seat, apart from guests.*never for a question, a task, a stop, or a result.*duplicate: true/);
   });
 });

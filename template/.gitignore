@@ -12,3 +12,7 @@ tmp/
 !/.claude/rules/
 /.claude/rules/*
 !/.claude/rules/board.md
+# The rules for Cursor are for everybody. What else is in that folder can have keys.
+!/.cursor/
+/.cursor/*
+!/.cursor/rules/

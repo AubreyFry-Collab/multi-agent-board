@@ -8,7 +8,7 @@ Use only when the owner directly asks to delete a project from the shared multi-
 
 ## 1. Get the current files
 
-1. **Get a full, current checkout of the repository this file came from.** If you have one on `main`, run `git pull --ff-only origin main` there. If you don't, or the pull fails, make a fresh clone. For a private repository, use the token that gave you this file, for example:
+1. **Get a full, current checkout of the repository this file came from.** If you have one on `main`, run `git pull --ff-only origin main` there. If Git refuses that because your copy has changes of its own, [merge the new version instead](../../YOUR-FILES.md#how-does-a-new-version-get-into-my-factory). If you have no checkout, make a fresh clone. **If Git ignores your `private/` folder, a clone doesn't have it.** Then copy it in, or your accounts and settings are missing. For a private repository, use the token that gave you this file, for example:
 
    ```bash
    GH_TOKEN="${TOKEN_NAME:?}" gh repo clone example/agent-board
@@ -19,7 +19,7 @@ Use only when the owner directly asks to delete a project from the shared multi-
 
 ## 2. Resolve owner & scope
 
-1. Verify the requester owns the project. Resolve the exact trust zone (for example `zone-a`) and `project_id`. The project's `BOARD.md` names both. If you can't read it, or anything else is ambiguous, ask the owner before proceeding.
+1. Verify the requester owns the project. Resolve the exact trust zone (for example `zone-a`) and `project_id`. The project's `agent-board.json` names both, or `BOARD.md` if it still has the files from before `.board/`. If you can't read it, or anything else is ambiguous, ask the owner before proceeding.
 2. Identify the project's parent directory on the trusted host. Keep the local checkout by default. Include removal only if the owner asks for it.
 3. Keep the GitHub repository intact. Deleting a GitHub repository requires a separate, explicit owner request and is outside this workflow.
 
@@ -71,8 +71,7 @@ Use the exact list from the approved preview together with the report printed af
 
 **Leave out every session marked "Stays".** If the report says another project's use couldn't be checked, leave that session alone until someone checks the zone's registrations and launch records. Never delete a session.
 
-- **Claude** — Send the project ID, seats and exact eligible IDs to the agents that can archive sessions for those Claude accounts, as the runbook directs. Each agent checks that the exact ID is on the approved list and eligible in the final report, and that it isn't its own session. Archive by ID even if someone renamed the session. Neither title nor repository is a condition. If the account can't be reached, the owner handles it.
-- **Codex and Cursor** — After the board confirms deletion, the helper tries every eligible ID from the approved preview, including replacements. For Codex it checks the archived screen and the same ID on exit. If the result is unconfirmed or the helper couldn't reach the seat host, give the owner the exact ID and printed address to check. Never retry automatically.
+- **Claude, Codex and Cursor** — After the board confirms deletion, the helper tries every eligible ID from the approved preview, including replacements. A session marked "Stays" is never touched. For Claude it asks every eligible session at the same time, on that seat's own account, with the tested message that names this session and says the project is gone. It waits until about 90 seconds have passed, then checks once. Only the words `is archived and cannot accept new messages` count as proof. If the first message already says that, it counts as done. It never sends a third message. An agent still never archives its own session. This command is the exception, and a session that refuses leaves the result unconfirmed. For Codex it checks the archived screen and the same ID on exit. If the result is unconfirmed or the helper couldn't reach the seat host, give the owner the exact ID and printed address to check. Never retry automatically. A login that has run out, or an ID from the other Claude account, is unconfirmed until a real session shows otherwise.
 
 An already archived session counts as done. Report a session that the service confirms no longer exists as "already gone". A Cursor 404 for an ID with no matching launch record can also mean another account. Tell the owner about both possibilities. A timeout or a failure to open a session is inconclusive. If in doubt, leave it and tell the owner.
 

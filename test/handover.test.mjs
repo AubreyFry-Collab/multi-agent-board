@@ -11,10 +11,10 @@ function fixture(t) {
   const project = join(home, "work tree");
   const remote = join(home, "remote");
   const note = join(home, "prepared note");
-  const helper = join(project, "scripts/handover.sh");
+  const helper = join(project, ".board/handover.sh");
   const env = { PATH: process.env.PATH, HOME: home, GIT_CONFIG_NOSYSTEM: "1", GIT_ALLOW_PROTOCOL: "file" };
-  mkdirSync(join(project, "scripts"), { recursive: true });
-  copyFileSync("template/scripts/handover.sh", helper);
+  mkdirSync(join(project, ".board"), { recursive: true });
+  copyFileSync(".board/handover.sh", helper);
   function git(...args) {
     const result = spawnSync("git", args, { cwd: project, env, encoding: "utf8" });
     assert.equal(result.status, 0, result.stderr);
@@ -25,7 +25,7 @@ function fixture(t) {
   git("config", "user.name", "Example");
   git("config", "user.email", "example@localhost");
   git("remote", "add", "origin", remote);
-  git("add", "scripts");
+  git("add", ".board");
   git("commit", "-qm", "feature");
   git("push", "-q", "origin", "feature");
   writeFileSync(join(project, "draft"), "staged");
@@ -117,7 +117,7 @@ done
   git("config", "commit.gpgsign", "no");
   assert.equal(run("claude1").status, 1);
   git("config", "commit.gpgsign", "on");
-  assert.equal(run("claude1").stdout, "Updated handover/claude1 (HANDOVER.md).\n");
+  assert.equal(run("claude1").stdout, "Updated handover/claude1 (HANDOVER.md), saved as Example.\n");
   git("fetch", "-q", "origin", "refs/heads/handover/claude1");
   assert.match(git("cat-file", "commit", "FETCH_HEAD"), new RegExp(`^parent ${first}$[^]*^gpgsig `, "m"));
 
@@ -142,4 +142,48 @@ done
   assert.match(run("claude1").stderr, /This one was signed, so GitHub may not know the key/);
   assert.equal(tip(), signed);
   assert.deepEqual(state(), before);
+});
+
+test("handover says under which name it saved, and if nobody with that address has commits here", t => {
+  const { note, git, run } = fixture(t);
+  const hint = /^None of the last 100 commits here has this author\. .+ git config user\.name and user\.email, and run this again\.$/m;
+  const saved = () => { git("fetch", "-q", "origin", "refs/heads/handover/claude1"); return git("log", "-1", "--format=%an|%cn", "FETCH_HEAD"); };
+  assert.doesNotMatch(run("claude1").stdout, hint);
+  // A fresh cloud session has a name of its own. The handover goes out anyway, and nobody has to see an address.
+  git("config", "user.name", "Claude");
+  git("config", "user.email", "ample@localhost");
+  const { status, stdout, stderr } = run("claude1");
+  assert.equal(status, 0, stderr);
+  assert.match(stdout, /^Updated handover\/claude1 \(HANDOVER\.md\), saved as Claude\.$/m);
+  assert.match(stdout, hint);
+  assert.doesNotMatch(stdout + stderr, /@|invented note/);
+  assert.equal(saved(), "Claude|Claude");
+  // As the hint says: set it, and run the same again.
+  git("config", "user.name", "Example");
+  git("config", "user.email", "example@localhost");
+  writeFileSync(note, "once more\n");
+  assert.equal(run("claude1").stdout, "Updated handover/claude1 (HANDOVER.md), saved as Example.\n");
+  assert.equal(saved(), "Example|Example");
+  // Where GitHub squashes each pull request, the right name of a session may be on no commit here. Its last handover settles
+  // it, but only on its own branch, and only for the same address.
+  git("config", "user.email", "session@localhost");
+  for (const expected of [true, false, false]) {
+    writeFileSync(note, `again ${expected}\n`);
+    const { status, stdout } = run("claude1");
+    assert.equal(status, 0);
+    assert.equal(hint.test(stdout), expected, stdout);
+  }
+  assert.match(run("claude2").stdout, hint);
+  git("config", "user.email", "another@localhost");
+  assert.match(run("claude1").stdout, hint);
+  // In a checkout without any commit, nobody is known. The handover arrives, and that's what the script has to say.
+  git("push", "-q", "origin", ":refs/heads/handover/claude1");
+  git("checkout", "-q", "--orphan", "empty");
+  for (const expected of [true, false]) {
+    writeFileSync(note, `without a commit ${expected}\n`);
+    const { status, stdout, stderr } = run("claude1");
+    assert.equal(status, 0, stderr);
+    assert.match(stdout, /^Updated handover\/claude1/);
+    assert.equal(hint.test(stdout), expected, stdout);
+  }
 });

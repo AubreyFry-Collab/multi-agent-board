@@ -1,5 +1,6 @@
 // Local Wrangler entry only. Count every statement on the board and registry,
 // including constructor work and calls made directly through ctx.storage.sql.
+import { wrongRows } from "./steps.mjs";
 import worker, { ProjectBoard as Board, ProjectRegistry as Registry } from "../src/index.ts";
 
 function metered(Base) {
@@ -49,6 +50,9 @@ export class ProjectRegistry extends metered(Registry) {
     try { return super.poll(); } finally { this.asking = false; }
   }
 
+  // As if a version from before 1.9.0 had written all the reports.
+  outdate() { this.ctx.storage.sql.exec("UPDATE projects SET overview = json_remove(overview, '$.version')"); }
+
   // Lose the next reports, as if the connection broke.
   reports = 0;
   lost = 0;
@@ -85,6 +89,13 @@ export class ProjectBoard extends metered(Board) {
   // For what an older Worker leaves behind.
   exec(text) { this.ctx.storage.sql.exec(text); }
 
+  history() {
+    const all = table => this.ctx.storage.sql.exec("SELECT * FROM " + table).toArray();
+    return { tasks: all("tasks"), steps: all("steps ORDER BY task, n"), old: all("posts WHERE task = 0 OR id IN (SELECT id FROM tasks)") };
+  }
+
+  tables() { return this.ctx.storage.sql.exec("SELECT name FROM sqlite_master ORDER BY name").toArray().map(({ name }) => name); }
+
   // Wait until the report to the registry is through, so that it's never measured by chance.
   async settle() {
     while (this.reporting) await scheduler.wait(5);
@@ -94,7 +105,7 @@ export class ProjectBoard extends metered(Board) {
   elapse(ms) {
     const sql = this.ctx.storage.sql;
     sql.exec("UPDATE posts SET created_at = created_at - ?", ms);
-    sql.exec("UPDATE posts SET lease_expires_at = lease_expires_at - ? WHERE status = 'claimed'", ms);
+    sql.exec("UPDATE tasks SET lease_expires_at = lease_expires_at - ? WHERE status = 'claimed'", ms);
     sql.exec("UPDATE offers SET starts_at = starts_at - ?, ends_at = ends_at - ?", ms, ms);
     this.changed();
   }
@@ -188,11 +199,18 @@ export class ProjectBoard extends metered(Board) {
         const offers = this.originalOffers();
         const expected = { feed: this.originalPending(project_id, offers), offers };
         if (JSON.stringify(actual) !== JSON.stringify(expected)) return { step, actual, expected };
+        // The overview says since when mail has been waiting. So it has to name the same agents.
+        const waiting = this.overview().agents.filter(a => a.unread_since !== null && a.unread_since <= now).map(a => a.agent_id).sort();
+        const woken = expected.feed.targeted.map(w => w.agent_id);
+        if (JSON.stringify(waiting) !== JSON.stringify(woken)) return { step, actual: waiting, expected: woken };
         seen.steps++;
         for (const kind of ["targeted", "open_grab_offers", "escalations"]) seen[kind] += expected.feed[kind].length > 0;
         this.drain();
       }
       seen.quiet = this.quietWakes;
+      const { tasks, steps, old } = this.history(), wrong = wrongRows(tasks, steps, old);
+      if (wrong.length) return { actual: wrong, expected: [] };
+      seen.expired = steps.filter(s => s.what === "expired").length;
       return seen;
     } finally {
       Date.now = realNow;
@@ -204,8 +222,8 @@ export class ProjectBoard extends metered(Board) {
     const agents = new Map(this.agents().map(a => [a.agent_id, a]));
     const now = Date.now();
     const rows = this.ctx.storage.sql.exec(
-      "SELECT id, rotation FROM posts"
-      + " WHERE \"to\" = 'any' AND (status = 'open' OR (status = 'claimed' AND lease_expires_at <= ?))"
+      "SELECT id, rotation FROM tasks"
+      + " WHERE holder = 'any' AND (status = 'open' OR (status = 'claimed' AND lease_expires_at <= ?))"
       + " ORDER BY id", now).toArray();
     const eligible = id => { const a = agents.get(id); return !!a && this.eligible(a); };
     return rows.map(({ id, rotation }) => {
@@ -237,15 +255,17 @@ export class ProjectBoard extends metered(Board) {
       };
     };
     // The rule for wakes in plain words, over every post: to one agent unless it's quiet,
-    // and to all only with the switch, for everyone but its author. If there's none of those,
+    // and to all only with the switch, for everyone with a seat but its author. cos counts as gone if it's offline.
+    // If there's none of those,
     // the oldest unread quiet post counts once it's 15 minutes old.
     const { sql } = this.ctx.storage;
     const cursors = Object.fromEntries(sql.exec("SELECT * FROM reads").toArray().map(r => [r.agent_id, r.last_read_seq]));
     const posts = sql.exec('SELECT id, author, "to", wake, created_at FROM posts ORDER BY id').toArray();
     const targeted = [...new Set([...agents.map(a => a.agent_id), "cos"])].sort().flatMap(agent_id => {
       const last_read_seq = cursors[agent_id] ?? 0;
+      const seated = agent_id !== "cos" || agents.some(a => a.agent_id === "cos" && a.status !== "offline");
       const newest = posts.findLast(({ id, author, to, wake }) => id > last_read_seq
-        && (to === agent_id ? wake !== 0 : to === "all" && wake === 1 && author !== agent_id));
+        && (to === agent_id ? wake !== 0 : to === "all" && wake === 1 && author !== agent_id && seated));
       const quiet = posts.find(({ id, to, wake }) => id > last_read_seq && to === agent_id && wake === 0);
       const due = newest ?? (quiet && Date.now() - quiet.created_at >= 15 * 60_000 ? quiet : undefined);
       if (due === quiet && due) this.quietWakes = (this.quietWakes ?? 0) + 1;
@@ -273,9 +293,9 @@ function activation(agent_id) {
 const names = new Map();
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const match = /^\/metered\/([a-z]+)$/.exec(new URL(request.url).pathname);
-    if (!match) return worker.fetch(request, env);
+    if (!match) return worker.fetch(request, env, ctx);
     const { id, ids, explain, count, post, slots, seed, seats, ms, text, args, ask } = await request.json();
     const projects = env.REGISTRY.getByName("registry");
     if (match[1] === "drain") {
@@ -286,6 +306,7 @@ export default {
     }
     if (match[1] === "poll") return Response.json(await projects.poll(ask));
     if (match[1] === "lose") return Response.json(await projects.lose(count) ?? null);
+    if (match[1] === "outdate") return Response.json(await projects.outdate() ?? null);
     if (match[1] === "address") return Response.json((await projects.lookup(id)).board_name);
     if (match[1] === "report") return Response.json(await projects.report(...args) ?? null);
     if (match[1] === "settle") {
@@ -296,9 +317,11 @@ export default {
       }
       return Response.json({ ok: true });
     }
-    const board = env.BOARD.getByName(match[1] === "replay" ? id : (await projects.lookup(id)).board_name);
+    const board = env.BOARD.getByName(["replay", "tables", "erased"].includes(match[1]) ? id : (await projects.lookup(id)).board_name);
     switch (match[1]) {
       case "exec": await board.exec(text); break;
+      case "tables": return Response.json(await board.tables());
+      case "history": case "erased": return Response.json(await board.history());
       case "seed": return Response.json(await board.seed(count));
       case "elapse": await board.elapse(ms); break;
       case "slots": await board.setSlots(post, slots); break;

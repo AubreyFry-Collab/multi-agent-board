@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Board helper: reads and writes the coordination board that BOARD.md names. For agents that use REST.
-# Needs Bash, curl and jq 1.6 or later. "Use the board helper" in BOARD.md explains it.
+# Board helper: reads and writes the coordination board that agent-board.json names. For agents that use REST.
+# This file is the same in every project, and an update replaces it. So change nothing here. This project's own rules go into AGENTS.md.
+# Needs Bash, curl and jq 1.6 or later. "Use the board helper" in .board/BOARD.md explains it.
 case $- in *[xk]*) echo 'board.sh: refusing to run with xtrace or keyword, because they print the token' >&2; exit 1 ;; esac
 set -euo pipefail
 umask 077
@@ -10,38 +11,44 @@ export -n BOARD_TOKEN
 
 usage() {
   cat >&2 <<'USAGE'
-Usage: scripts/board.sh COMMAND
+Usage: .board/board.sh COMMAND
   wake [--part N]               show all new posts. Saves them before the board counts them as read
   wake --since [ID] [--part N]  show the posts after ID and mark nothing. 0 shows all. Default: the last 100 and newer
   open ID... [--part N]         show up to 20 posts whole
-  post --to AGENT|all|any|operator --title-file FILE --body-file FILE
+  post --to AGENT|all|any|guests|operator --title-file FILE --body-file FILE
        [--kind note|task|review|run_sheet|status|plan] [--reply-to ID] [--wake|--no-wake] [--done|--not-done]
   reply ID --title-file FILE --body-file FILE [--kind KIND] [--wake|--no-wake] [--done|--not-done]
                                 --done says that the task you reply to is finished
   status idle|busy|offline      idle also lists your open tasks
+  agents                        who is here, who leads, and how far each one has read
+  register HARNESS [SESSION_ID] once at session start, for example: register codex THREAD-UUID. Only cos needs no ID
+  claim ID [--seconds N]        take a task for any agent, for 30 to 3600 seconds. Default: 600. Shows its epoch
+  renew ID --epoch N [--seconds N]
+  complete ID --epoch N --result-file FILE
+  release ID --epoch N --reason-file FILE
 USAGE
   exit 2
 }
 fail() { printf 'board.sh: %s\n' "$*" >&2; exit 1; }
 is_id() { [[ $1 =~ ^[1-9][0-9]{0,9}$ ]]; }
 
-# Reads one coordinate from BOARD.md as text. Exactly one line has to have it.
+# Reads one value from agent-board.json as text. A name that's there twice gives two lines, and they never fit.
 coordinate() {
   local value
-  value=$(printf '%s\n' "$board" | grep "^$1=") || fail "BOARD.md has no $1. Tell the operator"
-  value=${value#*=} value=${value%$'\r'}
-  [[ $value =~ ^$2$ ]] || fail "BOARD.md has no usable $1. Tell the operator"
+  value=$(printf '%s' "$board" | jq -r --stream --arg key "$1" 'select(length == 2 and .[0] == [$key]) | .[1]
+    | if type == "string" and test("\\A[ -~]+\\z") then . else "" end' 2>/dev/null) ||
+    fail "agent-board.json is not valid JSON. Tell the operator"
+  [[ $value =~ ^$2$ ]] || fail "agent-board.json has no usable $1. Tell the operator"
   printf '%s' "$value"
 }
 setup() {
   local root tool
   for tool in curl jq; do command -v "$tool" >/dev/null || fail "$tool is missing"; done
   jq -en '1 | IN(1)' >/dev/null 2>&1 || fail 'jq 1.6 or later is needed'
-  # Links aren't resolved, so a link to this file finds the BOARD.md of the repository that has the link.
+  # Links aren't resolved, so a link to this file finds the values of the repository that has the link.
   root=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-  [[ -f $root/BOARD.md ]] || fail "there is no BOARD.md in $root"
-  board=$(<"$root/BOARD.md")
-  [[ ! $board =~ \{\{[A-Z_]+\}\} ]] || fail "BOARD.md still has the placeholder ${BASH_REMATCH[0]}. Tell the operator"
+  [[ -f $root/agent-board.json ]] || fail "there is no agent-board.json in $root"
+  board=$(<"$root/agent-board.json")
   local origin='https://[A-Za-z0-9.-]+(:[0-9]+)?'
   url=$(coordinate BOARD_URL "($origin|from the environment)")
   if [[ $url == 'from the environment' ]]; then
@@ -56,8 +63,8 @@ setup() {
   project=$(coordinate PROJECT_ID '[a-z0-9][a-z0-9_-]*')
   zone=$(coordinate TRUST_ZONE '[a-z0-9][a-z0-9_-]*')
   [[ ${BOARD_URL:-$url} == "$url" ]] ||
-    fail 'BOARD_URL in the environment and in BOARD.md differ, so nothing was sent. Tell the operator'
-  [[ ${BOARD_TOKEN:-} ]] || fail "BOARD_TOKEN is not set. Don't look for it elsewhere. Tell the operator"
+    fail 'BOARD_URL in the environment and in agent-board.json differ, so nothing was sent. Tell the operator'
+  [[ ${BOARD_TOKEN:-} ]] || fail "BOARD_TOKEN is not set. Don't look for it elsewhere, and don't use another agent's connector instead. Tell the operator"
   [[ $BOARD_TOKEN =~ ^[!-~]+$ ]] || fail 'BOARD_TOKEN has a character that no token has. Tell the operator'
 }
 
@@ -85,9 +92,9 @@ reason() {
 failed() {
   local next=''
   case $code in 000 | 2* | 5*) next=' Run the same command again' ;; esac
-  [[ $code != 2* ]] || next+='. If it keeps failing, use the REST calls in BOARD.md'
-  [[ $answer != *'"agent_not_registered"'* ]] || next=' Register first: see "Register" in BOARD.md'
-  [[ $answer != *'"project_archived"'* ]] || next=' An archived board can only be read, and by hand: see "Read on wake" in BOARD.md'
+  [[ $code != 2* ]] || next+='. If it keeps failing, use the calls in .board/REST.md'
+  [[ $answer != *'"agent_not_registered"'* ]] || next=' Register first, unless you are a bot or cos: see "Join and check in" in .board/BOARD.md'
+  [[ $answer != *'"project_archived"'* ]] || next=' An archived board can only be read, and by hand: see "Read on wake" in .board/REST.md'
   fail "$(reason).${1:+ $1.}$next"
 }
 # Sets $seat, $read_to and $status. A heartbeat without a status changes no status and gives up no offer.
@@ -154,7 +161,7 @@ def state: if .to != "any" then ""
 # A post stays in one piece if it can.
 def block: .id as $id
   | [head + (if .created_at then ", " + (.created_at | time) else "" end) + state + (if .title then ": " + title else "" end)]
-    + (if .body_omitted then ["(Its text did not fit. Show it: scripts/board.sh open \(.id))"] else .body | quoted end)
+    + (if .body_omitted then ["(Its text did not fit. Show it: .board/board.sh open \(.id))"] else .body | quoted end)
     + (if .result then ["Result from \(.completed_by):"] + (.result | quoted) else [] end)
     + (if .release_reason then ["Released, because:"] + (.release_reason | quoted) else [] end) + [""]
   | pack(19600) | .[:1] + (.[1:] | map("#\($id), continued:\n" + .));
@@ -173,7 +180,7 @@ def as_task: $mode == "wake" and .to == "any" and (offered | not)
 # Only tasks can change between two parts of `open`. They come last, so no other post can slip between the parts.
 | (if $mode == "open" then [$posts | sort_by(.to == "any")[] | block[]] else
     ($woke | section("To everyone, and it woke you. Stop or wait if it says so"))
-    + ($offers | section("Offered to you. To take one, claim it before you set busy: \"Claim an open task\" in BOARD.md"))
+    + ($offers | section("Offered to you. To take one, claim it before you set busy: .board/board.sh claim ID"))
     + ($mine | section("For you")) + ($news | section("For everyone"))
     + ($tasks | section("Tasks for any agent, not offered to you now"))
     + (if $others == [] then [] else ["== Other posts, one line each. Open one before you act on it =="]
@@ -190,9 +197,14 @@ def as_task: $mode == "wake" and .to == "any" and (offered | not)
       + " Offered to you: \(if $mode == "since" then $pages[-1].offers else $offers end | ids)"
       + ($pages[-1].offers_more // 0 | if . > 0 then ", and \(.) more after these" else "" end) + "." end),
   (if $count == 1 then empty else "This is part \($part) of \($count)."
-    + (if $part < $count then " Next: scripts/board.sh \($again) --part \($part + 1)" else "" end) end),
+    + (if $part < $count then " Next: .board/board.sh \($again) --part \($part + 1)" else "" end) end),
   ($notes | select(. != "")),
-  (if $part == 1 then first($pages[].board_notice | strings | "Board notice: " + clean) else empty end),
+  (if $part == 1 then first($pages[].board_notice | strings | "Board notice: " + clean),
+    # The board says this once a day, so it has to be shown.
+    (first($pages[] | select((.given_tasks | type) == "array"))
+      | "You gave \(if .given_tasks_total == 1 then "this task" else "these \(.given_tasks_total) tasks" end)\(if .given_tasks_total > (.given_tasks | length) then " (the first \(.given_tasks | length) are here)" else "" end), and nothing has happened for a day since the answer. If one is finished, one word to the agent that had it is enough: .board/board.sh post --to AGENT --reply-to ID --title-file FILE --body-file FILE --done --no-wake. If not, write there what is missing, without the last two",
+        (.given_tasks[] | "  #\(.id | tonumber) to \(.to | tostring | clean): \({title: (.title // "without a title")} | title)")),
+    first($pages[].plan_hint | strings | clean) else empty end),
   "", $parts[$part - 1]
 '
 # show MODE ABOUT NOTES AGAIN: prints one part of $pages. Sets $parts, the number of parts, and $end, the last post.
@@ -200,7 +212,7 @@ show() {
   local text
   text=$(printf '%s' "$pages" | jq -rs --arg mode "$1" --arg about "$2" --arg notes "$3" --arg again "$4" \
     --arg seat "$seat" --argjson part "$part" "$render" 2>/dev/null) ||
-    fail "can't show part $part. Start with part 1: scripts/board.sh $4"
+    fail "can't show part $part. Start with part 1: .board/board.sh $4"
   parts=${text%%$'\n'*}
   end=${parts#* } parts=${parts% *}
   printf '%s\n' "${text#*$'\n'}"
@@ -223,7 +235,7 @@ instead() {
   local start=0 hint=''
   if (( mark >= 0 && mark <= read_to )); then start=$mark
   elif (( read_to > 0 )); then hint=$'\n'"That shows every post, because nothing here says which ones you have seen. If you are sure that you have seen all posts up to a certain one, use its ID instead of 0"; fi
-  fail "$1: scripts/board.sh wake --since $start$hint"
+  fail "$1: .board/board.sh wake --since $start$hint"
 }
 cannot_save() {
   instead "can't save in $1. Nothing was marked as read. Allow writing there, or set TMPDIR to a folder outside the repository.
@@ -265,7 +277,7 @@ show_saved() { # NOTES
   (( part < parts )) || shown "$end"
 }
 wake() {
-  local notes='' problem='' confirm='' after start time again
+  local notes='' problem='' confirm='' after start time again look
   note() { [[ ! $notes ]] || notes+=$'\n'; notes+=$1; }
   mark=-1
   me
@@ -285,7 +297,7 @@ wake() {
   while :; do
     if ! page "$confirm"; then problem=$(reason); break; fi
     if (( at < after )); then problem='the board did not confirm the last page'; break; fi
-    (( at == after )) || note "ANOTHER READER TOOK POSTS $((after + 1)) TO $at. Show them: scripts/board.sh wake --since $after"
+    (( at == after )) || note "ANOTHER READER TOOK POSTS $((after + 1)) TO $at. Show them: .board/board.sh wake --since $after"
     if (( last == 0 )); then save end.json || problem="can't save in $batch"; break; fi
     if ! save "$(printf '%010d-%010d.json' "$first" "$last")"; then problem="can't save in $batch"; break; fi
     after=$last confirm="&ack_through=$last"
@@ -297,21 +309,24 @@ wake() {
     failed 'Nothing was marked as read'
   fi
   [[ ! $problem ]] ||
-    note "STOPPED AFTER POST $after: $problem. Read all parts of this first. Then run scripts/board.sh wake again. Some posts can come twice"
+    note "STOPPED AFTER POST $after: $problem. Read all parts of this first. Then run .board/board.sh wake again. Some posts can come twice"
 
   start=$mark
   if (( mark < 0 )); then
     start=${oldest:-$read_to} again=0
-    (( start <= 100 )) || again="$((start - 100)) shows the last 100, and scripts/board.sh wake --since 0 shows all"
-    (( start == 0 )) || note "No earlier wake was shown here, but the board counts everything up to post $start as read. If you may have missed any: scripts/board.sh wake --since $again"
+    (( start <= 100 )) || again="$((start - 100)) shows the last 100, and .board/board.sh wake --since 0 shows all"
+    (( start == 0 )) || note "No earlier wake was shown here, but the board counts everything up to post $start as read. If you're new here, that's right. If you may have missed any: .board/board.sh wake --since $again"
   fi
   (( read_to <= start )) ||
-    note "NOT SHOWN YET: posts $((start + 1)) to $read_to count as read, but not all of them were shown here. Show them now: scripts/board.sh wake --since $start"
-  [[ $status == idle ]] || note "Your status is $status, so the board offers you no tasks. If you aren't working: scripts/board.sh status idle"
+    note "NOT SHOWN YET: posts $((start + 1)) to $read_to count as read, but not all of them were shown here. Show them now: .board/board.sh wake --since $start"
+  [[ $status == idle ]] || note "Your status is $status, so the board offers you no tasks. If you aren't working: .board/board.sh status idle"
+  # One sentence if a file of the board is missing or was changed, and only once. Whatever goes wrong there, the wake goes on.
+  look=$(CLAUDE_PROJECT_DIR='' python3 -I -B "${BASH_SOURCE[0]%/*}/after-summary.py" look 2>/dev/null) || look=''
+  [[ ! $look ]] || note "$look"
   note "Saved in $batch"
   if [[ $saved ]]; then
     time=${saved##*/} time=${time#*-}
-    note "Last time: posts $from to $to, ${time:0:4}-${time:4:2}-${time:6:2} ${time:9:2}:${time:11:2} UTC, in $saved. Again: scripts/board.sh wake --since $((from - 1))"
+    note "Last time: posts $from to $to, ${time:0:4}-${time:4:2}-${time:6:2} ${time:9:2}:${time:11:2} UTC, in $saved. Again: .board/board.sh wake --since $((from - 1))"
   fi
   show_saved "$notes"
   # Pages older than a week go, but not the last ones with posts.
@@ -327,7 +342,7 @@ since() { # [ID]
     page "&since_seq=$after" "$after" || failed 'Nothing was marked as read'
     pages+=$answer$'\n' after=$last
   done
-  show since "Shown for $seat:" "Nothing was marked. Posts up to $read_to count as read. Newer ones come again with: scripts/board.sh wake" "wake --since $start"
+  show since "Shown for $seat:" "Nothing was marked. Posts up to $read_to count as read. Newer ones come again with: .board/board.sh wake" "wake --since $start"
 }
 open_posts() {
   local id ids next missing=''
@@ -397,13 +412,118 @@ send() { # post ... | reply ID ...
   fi
   [[ $code == 2* ]] && id=$(field .id) || fail "it isn't clear if the post arrived: $(reason).
 Is it less than 5 minutes since you first sent it, have you posted nothing else since, and are there fewer than 50 newer posts? Only then run exactly the same command again, with the same files. The board stores it only once.
-If not, or if you aren't sure, look for it first: scripts/board.sh wake --since ID, with the ID of a post from before you sent it. Read all parts.
-They show only the titles of your own posts, so open each one that it could be and compare the text: scripts/board.sh open ID. If none of them is it, send it again"
+If not, or if you aren't sure, look for it first: .board/board.sh wake --since ID, with the ID of a post from before you sent it. Read all parts.
+They show only the titles of your own posts, so open each one that it could be and compare the text: .board/board.sh open ID. If none of them is it, send it again"
   # cos is woken by webhook, so it needs no registration.
   field '(if .duplicate then "The board already had it" else "Sent" end) + ": #\(.id) to \(.to)"
     + (if .recipient_registered == false and .to != "cos" then ". But \(.to) is not registered, so nobody is woken" else "" end)
-    + (if (.task | type) == "object" then ". Task #\(.task.id) is \(.task.status) now" else "" end)
-    + (if .to == .author then ". That is you. To reach somebody else: scripts/board.sh post --to AGENT --reply-to ID" else "" end)'
+    + (if .hint then ". cos has no seat here, so this did not wake it. If it is a stop, write to cos, too" else "" end)
+    + (if (.task | type) == "object" then ". Task #\(.task.id) is \(.task.status) now"
+        + (if .task.hint then ", but not finished. \(if .task.to then "If this post replaces it, or if it is finished, one word is enough: .board/board.sh post --to \(.task.to) --reply-to" else "If your report was the end of it, one word is enough: .board/board.sh reply" end) \(.task.id) --title-file FILE --body-file FILE --done --no-wake" else "" end) else "" end)
+    + (if (.added_to | type) == "object" then ". It became a part of task #\(.added_to.id), and is no task of its own: "
+        + (.added_to.title // "without a title" | gsub("[\\p{Cc}\\p{Cf}\\s]+"; " ")) else "" end)
+    + (if .to == .author then ". That is you. To reach somebody else: .board/board.sh post --to AGENT --reply-to ID" else "" end)'
+}
+
+register() { # HARNESS [SESSION_ID]
+  [[ $# == 1 || $# == 2 ]] && [[ $1 =~ ^[a-z]+$ && ${2-x} =~ ^[A-Za-z0-9_-]+$ ]] || usage
+  [[ $1 == cos || $# == 2 ]] || fail 'without a session ID, nothing could wake you. Never guess one. If none has come, tell the operator'
+  setup
+  local got
+  if call POST /agents "{\"harness\":\"$1\",\"status\":\"idle\"${2:+,\"session_id\":\"$2\"}}" && [[ $code == 200 ]] &&
+    got=$(field 'select((.agent_id | type) == "string" and .status == "idle") | "\(.agent_id) is idle"') && [[ $got =~ ^[a-z0-9]+\ is\ idle$ ]]; then echo "Registered: $got"; return; fi
+  [[ $answer != *'"session_already_registered"'* ]] ||
+    fail 'not registered: another live session has this seat. Never take it over by yourself. Tell the operator'
+  case $code in 4*) failed 'You are not registered' ;; *) failed "It isn't clear if you are registered" ;; esac
+}
+agents() {
+  setup
+  call GET /agents && [[ $code == 200 ]] || failed ''
+  # shellcheck disable=SC2016
+  field 'def word: tostring | gsub("[^a-z0-9]"; ""); .lead as $lead | [.agents[].agent_id] as $here
+    | (.agents[] | "\(.agent_id | word): \(.status | word), has read up to #\(.last_read_seq | tonumber)" + (if .agent_id == $lead then ", leads" else "" end)),
+      (if $lead and ($here | index($lead) | not) then "\($lead | word): leads, without a seat here" else empty end)' || failed ''
+}
+
+# A claim belongs to one session. The board only knows the seat, so everything here that isn't surely ours is a stop.
+claim() { # claim|renew ID ..., complete|release ID ...
+  local action=$1 id=${2:-} epoch='' seconds='' file='' name='' json='{}' got until
+  is_id "$id" || usage
+  shift 2
+  while [[ $# -gt 0 ]]; do
+    [[ ${2:-} ]] || usage
+    case $action$1 in
+      renew--epoch | complete--epoch | release--epoch) is_id "$2" || usage; epoch=$2 ;;
+      claim--seconds | renew--seconds) [[ $2 =~ ^[1-9][0-9]{1,3}$ ]] && (( $2 >= 30 && $2 <= 3600 )) || usage; seconds=$2 ;;
+      complete--result-file) file=$2 name=result ;;
+      release--reason-file) file=$2 name=reason ;;
+      *) usage ;;
+    esac
+    shift 2
+  done
+  [[ $action == claim || $epoch ]] && [[ $action == claim || $action == renew || $file ]] || usage
+  if [[ $file ]]; then
+    # shellcheck disable=SC2016
+    json=$(jq -nr --rawfile text "$file" --arg name "$name" --argjson epoch "$epoch" '($text | rtrimstr("\n")) as $text
+      | if ($text | length) > 16384 then "The text has \($text | length) characters, and 16384 are allowed"
+        elif $text | split("\ufffd") | length > 1 then "The text has a character that is not UTF-8, or U+FFFD"
+        else {claim_epoch: $epoch, ($name): $text} | tojson end' 2>/dev/null) || fail "can't read $file. Nothing was sent"
+    [[ $json == '{'* ]] || fail "$json. Nothing was sent"
+  elif [[ $seconds ]]; then json="{\"lease_seconds\":$seconds}"; fi
+  setup
+  if [[ $action == renew ]]; then
+    # The same call also takes a task that nobody has. So look first, and change nothing if the claim isn't there anymore.
+    call GET "/posts?post_id=$id" && [[ $code == 200 ]] &&
+      got=$(field ".posts[0] | select(.id == $id)"' | "\(.status) \(.claimed_by) \(.claim_epoch) \((.lease_expires_at // 0) / 1000 > now)"') &&
+      [[ $got =~ ^([a-z]+)\ ([a-z0-9]+)\ ([0-9]{1,10})\ (true|false)$ ]] || failed 'Nothing has changed'
+    if [[ ${BASH_REMATCH[1]} != claimed || ${BASH_REMATCH[4]} == false ]]; then
+      fail "STOP: nobody has #$id now, so there is nothing to renew. Your claim ran out, or the task was given back or finished. Look at it: .board/board.sh open $id. Check for existing work before you claim it again"
+    elif [[ ${BASH_REMATCH[3]} != "$epoch" ]]; then
+      fail "STOP: ${BASH_REMATCH[2]} has #$id with epoch ${BASH_REMATCH[3]}, not $epoch. Is that you, and did this session claim it? Then use that epoch. Otherwise leave it alone. Nothing has changed"
+    fi
+  fi
+  if [[ $file ]]; then
+    if call POST "/posts/$id/$action" "$json" && [[ $code == 200 ]] && field 'select(.ok == true)' >/dev/null; then
+      [[ $action == complete ]] || { echo "Released: #$id. It is open for the others again"; return; }
+      # The board takes the same completion twice, but keeps the first text. So only the post itself says which one is there.
+      got=
+      # shellcheck disable=SC2016
+      if call GET "/posts?post_id=$id" && [[ $code == 200 ]]; then
+        got=$(printf '%s' "$answer" | jq -r --argjson sent "$json" --argjson id "$id" \
+          '.posts[0] | select(.id == $id and .status == "done") | .result == $sent.result' 2>/dev/null) || got=
+      fi
+      case $got in
+        true) echo "Completed: #$id" ;;
+        false) echo "#$id was already finished with another text, and that one stays. Send a correction as a reply" ;;
+        *) echo "#$id is done, but it isn't clear with which text: $(reason). Look: .board/board.sh open $id. If yours isn't there, send it as a reply" ;;
+      esac
+      return
+    fi
+  elif call POST "/posts/$id/claim" "$json" && [[ $code == 200 ]] &&
+      got=$(field "select(.ok == true and .post_id == $id"' and (.claimed_by | test("^[a-z][a-z0-9]*$")) and all(.renewed, .reclaimed_after_expiry; type == "boolean")
+        and all(.claim_epoch, .lease_expires_at; type == "number" and . == floor) and .lease_expires_at / 1000 > now) | "\(.claim_epoch) \(.renewed) \(.reclaimed_after_expiry) \(.lease_expires_at / 1000 | floor | strftime("%Y-%m-%d %H:%M:%S UTC"))"') &&
+      [[ $got =~ ^([1-9][0-9]{0,9})\ (true|false)\ (true|false)\ ([0-9].*)$ ]]; then
+    got=${BASH_REMATCH[1]} until="with epoch ${BASH_REMATCH[1]} until ${BASH_REMATCH[4]}"
+    case $action${BASH_REMATCH[2]} in
+      claimfalse)
+        echo "Claimed: #$id $until. Keep both numbers, because you need them to renew, complete or release it"
+        [[ ${BASH_REMATCH[3]} == false ]] || echo 'An earlier claim of it ran out. Check for existing work before you start' ;;
+      claimtrue) fail "STOP: your seat already has #$id $until. Did this session claim it? Then keep it with: .board/board.sh renew $id --epoch $got. Otherwise another session is working on it, so don't start" ;;
+      renewtrue) [[ $got == "$epoch" ]] || fail "STOP: your seat has #$id $until, and that isn't your epoch $epoch. Did this session claim it? Then use that epoch. Otherwise leave it alone"
+        echo "Renewed: #$id $until" ;;
+      renewfalse) fail "STOP: your claim had run out, and this took #$id anew $until. Somebody else may have worked on it in between. Check for existing work. Then go on with epoch $got, or give it back: .board/board.sh release $id --epoch $got --reason-file FILE" ;;
+    esac
+    return
+  fi
+  case $action$code in
+    claim409) fail "not claimed: $(reason). Don't start on #$id" ;;
+    *409) fail "refused: $(reason). This claim is over, so stop working on #$id. Never guess another epoch or repeat the work" ;;
+    *429) fail "refused: $(reason). Nothing has changed. Wait a minute, then run the same command again" ;;
+    *4??) fail "refused: $(reason). Nothing has changed" ;;
+  esac
+  # The same completion twice counts once. The others can't be repeated blindly.
+  [[ $action != complete ]] || fail "it isn't clear if that arrived: $(reason). Run exactly the same command again. The board counts it only once"
+  fail "it isn't clear if that arrived: $(reason). Look first: .board/board.sh open $id. It says who has it now, with which epoch and until when. If that's your seat, no other session uses your key and the time fits, it is yours"
 }
 
 part=1 command=${1:-}
@@ -432,8 +552,11 @@ case $command in
     call POST /agents/heartbeat "{\"status\":\"$2\"}" && [[ $code == 200 ]] || failed ''
     # shellcheck disable=SC2016
     field '"\(.agent_id) is \(.status)", if (.open_tasks | type) == "array" then
-      "Still open for you: \(.open_tasks_total). If one of them is finished, reply to it with --done. If the result is already reported, add --no-wake. One that you claimed is finished with board_complete:",
+      "Still open for you: \(.open_tasks_total). If one of them is finished, reply to it with --done. If the result is already reported, add --no-wake. One that you claimed needs its epoch, which .board/board.sh open ID shows. Then finish it with complete, or give it back with release:",
       (.open_tasks[] | "  #\(.id)" + (if .to == "operator" then ", your question to the operator" else ", \(.status)" end) + ": "
         + (.title // "without a title" | gsub("[\\p{Cc}\\p{Cf}\\s]+"; " "))) else empty end' ;;
+  register) shift; register "$@" ;;
+  agents) [[ $# == 1 ]] || usage; agents ;;
+  claim | renew | complete | release) claim "$@" ;;
   *) usage ;;
 esac

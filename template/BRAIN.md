@@ -1,7 +1,7 @@
 # Project brain
 
 Replace the prompts as the project takes shape. Keep durable context here and
-use the [board](BOARD.md) for handoffs and short-lived updates.
+use the [board](.board/BOARD.md) for handoffs and short-lived updates.
 
 ## Goal
 

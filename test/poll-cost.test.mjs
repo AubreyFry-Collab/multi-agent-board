@@ -56,9 +56,9 @@ async function harness(after, { dir, windowSeconds = 3600 } = {}) {
   return { request, call, create, measure, poll };
 }
 
-function assertIdle({ data, read }) {
+function assertIdle({ data, read }, limit = 25) {
   assert.deepEqual([data.targeted, data.open_grab_offers, data.escalations], [[], [], []]);
-  assert.ok(read <= 25, `idle poll read ${read} rows`);
+  assert.ok(read <= limit, `idle poll read ${read} rows`);
 }
 
 test("idle polling and empty agent reads stay flat through 10,000 posts and a Worker restart", async t => {
@@ -84,18 +84,17 @@ test("idle polling and empty agent reads stay flat through 10,000 posts and a Wo
     assert.deepEqual(read.registry, []);
     assert.deepEqual(read.data, { posts: [], has_more: false, last_read_seq: size, offers: [], offers_more: 0 });
     assert.equal(read.written, 0);
-    // One more indexed settings lookup checks the release notice for this seat.
-    assert.ok(read.read <= 4, `empty board_read read ${read.read} rows`);
+    // One indexed settings lookup each checks the release notice for this seat, and when it last heard of its forgotten tasks.
+    assert.ok(read.read <= 5, `empty board_read read ${read.read} rows`);
 
-    // Going busy -> idle still visits the finished grabs to schedule new slots.
-    // Bound that separate write path to one read per grab plus fixed overhead.
+    // Going busy -> idle looks for open grabs to schedule new slots. Finished ones cost nothing.
     const heartbeat = status => request("claude1", p + "/agents/heartbeat", { status });
     assert.equal((await heartbeat("busy")).status, "busy");
     const wake = await measure([id], () => heartbeat("idle"));
     assert.equal(wake.data.status, "idle");
     // The agent, the count of changes, and the report in the registry. The report also has the answer to the poll.
     assert.equal(wake.written, 3);
-    assert.ok(wake.read <= size / 10 + 75, `heartbeat read ${wake.read} rows`);
+    assert.ok(wake.read <= 75, `heartbeat read ${wake.read} rows`);
     t.diagnostic(`${size} posts: poll ${idle.read}, board_read ${read.read}, heartbeat to idle ${wake.read}`);
     return { idle: idle.read, read: read.read, heartbeat: wake.read };
   }
@@ -107,21 +106,54 @@ test("idle polling and empty agent reads stay flat through 10,000 posts and a Wo
   const large = await sample(10000);
   assert.equal(large.idle, small.idle);
   assert.equal(large.read, small.read);
-  assert.ok(large.heartbeat - medium.heartbeat <= 900, "at most one extra row per finished grab");
+  assert.deepEqual([medium.heartbeat, large.heartbeat], [small.heartbeat, small.heartbeat]);
 
   await stop();
   const restarted = await start();
   const cold = await restarted.poll([id], { cold: true });
-  assertIdle(cold);
+  assertIdle(cold, 26);
   // Miniflare records each object name once on startup. Allow only those runtime writes on the cold poll.
   const statements = [...cold.registry, ...cold.boards[id]];
   const metadata = statements.filter(s => s.sql === "INSERT OR REPLACE INTO __miniflare_do_name (id, name) VALUES (1, ?)");
   assert.equal(cold.written, metadata.reduce((n, s) => n + s.written, 0));
-  assert.equal(cold.read - rows(metadata), large.idle);
+  // Once per start, the board also looks up the version of its tables.
+  assert.equal(cold.read - rows(metadata), large.idle + 1);
   assert.ok(cold.registry.some(s => s.sql.includes("CREATE TABLE IF NOT EXISTS projects")));
-  assert.ok(cold.boards[id].some(s => s.sql.includes("PRAGMA table_info(posts)")));
+  assert.ok(cold.boards[id].some(s => s.sql.includes("PRAGMA index_info(by_status)")));
   assert.equal((await restarted.request("claude1", p + "/posts")).last_read_seq, 10000);
   t.diagnostic(`first poll after restart: ${cold.read} including ${rows(metadata)} for Miniflare`);
+});
+
+test("taking over an old board costs the same for each post, no matter how many reviews it has", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "board-old-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const start = async () => {
+    const stops = [], worker = await harness(fn => stops.push(fn), { dir });
+    return { ...worker, stop: async () => { for (const fn of stops.reverse()) await fn(); } };
+  };
+  const sizes = { small: 400, large: 4000 }, old = await start();
+  for (const [id, count] of Object.entries(sizes)) {
+    await old.create(id, count);
+    // Three finished reviews in ten posts, as an older version would have left them behind: only in posts, and with its index.
+    await old.call("exec", { id, text: `
+      UPDATE posts SET task = 0, kind = 'review', status = 'done', completed_by = "to", closed_in = id + 1 WHERE id % 10 IN (4, 6, 8) AND "to" NOT IN ('any', 'all');
+      UPDATE posts SET task = id - 1, body = 'APPROVED: PR #1', author = (SELECT "to" FROM posts q WHERE q.id = posts.id - 1) WHERE id % 10 IN (5, 7, 9);
+      DELETE FROM steps; DELETE FROM tasks; DELETE FROM settings WHERE key = 'structure';
+      CREATE INDEX by_status ON posts ("to", status, lease_expires_at)` });
+  }
+  await old.stop();
+  const next = await start();
+  t.after(next.stop);
+  const cost = {};
+  for (const [id, count] of Object.entries(sizes)) {
+    const { read, written } = await next.measure([id], () => next.call("settle", { ids: [id] }), { cold: true });
+    const { tasks, steps } = await next.call("history", { id });
+    assert.deepEqual([tasks.length, steps.filter(s => s.what === "approved").length], [count * 0.4, count * 0.3]);
+    cost[id] = [read / count, written / count];
+  }
+  t.diagnostic(`rows read and written for each post: ${JSON.stringify(cost)}`);
+  assert.ok(cost.large[0] < cost.small[0] * 1.2 && cost.large[0] < 15, `read ${cost.large[0]} rows for each post`);
+  assert.ok(cost.large[1] < cost.small[1] * 1.2 && cost.large[1] < 5, `wrote ${cost.large[1]} rows for each post`);
 });
 
 test("the poll uses bounded index searches for both statuses, newest directed posts and offer slots", async t => {
@@ -136,9 +168,9 @@ test("the poll uses bounded index searches for both statuses, newest directed po
     assert.ok(rows(matches) <= budget, `${pattern} read ${rows(matches)} rows`);
     for (const { plan } of matches) assert.match(plan.join("\n"), search, pattern);
   }
-  check("status = 'open'", 3, /SEARCH posts USING INDEX by_status \(to=\? AND status=\?\)/);
-  check("status = 'claimed' AND lease_expires_at <= ?", 3, /SEARCH posts USING INDEX by_status .*lease_expires_at<\?/);
-  check("MIN(lease_expires_at)", 1, /SEARCH posts USING COVERING INDEX by_status .*lease_expires_at>\?/);
+  check("status = 'open'", 3, /SEARCH tasks USING INDEX tasks_for_any \(status=\?\)/);
+  check("status = 'claimed' AND lease_expires_at <= ?", 3, /SEARCH tasks USING INDEX tasks_for_any .*lease_expires_at<\?/);
+  check("MIN(lease_expires_at)", 1, /SEARCH tasks USING COVERING INDEX tasks_for_any .*lease_expires_at>\?/);
   // Newest post, oldest quiet one and cursor for each seat, however many posts there are.
   check("MAX(p.id)", 4 * seats.length + 1, /SEARCH p USING COVERING INDEX by_wake \(to=\? AND wake=\? AND id>\?\)/);
   check("FROM offers", 4, /SEARCH offers USING INDEX .*post_id/);
@@ -166,8 +198,8 @@ test("quiet posts and announcements that everyone has read cost a poll nothing, 
   // The author's last post is looked for in a fixed number of posts, however many others have posted.
   const send = await measure(["quiet"], () => post("cursor", "codex", false));
   assert.ok(send.read <= 100, `a post read ${send.read} rows`);
-  // The post with its three indexes and the sequence, then the author, the count of changes and the report.
-  assert.equal(send.written, 8);
+  // The post with its index and the sequence, then the author, the count of changes and the report.
+  assert.equal(send.written, 6);
 
   await readAll();
   const announced = [];
@@ -262,6 +294,23 @@ test("each active board adds one bounded poll and an archived project costs only
   t.diagnostic(`two active: ${two.read}, plus archived: ${three.read}`);
 });
 
+test("a read looks once at each task that was answered one to seven days ago, and at no other", async t => {
+  const { request, call, create, measure } = await harness(fn => t.after(fn));
+  const p = await create("given", 1000), day = 24 * 60 * 60_000, read = async () => (await measure(["given"], () => request("cursor", p + "/posts"))).read;
+  const answered = async count => { for (let i = 0; i < count; i++) {
+    const { id } = await request("claude1", p + "/posts", { to: "codex", kind: "task", title: "T" + i, body: "x" }, 201);
+    await request("codex", p + "/posts", { to: "claude1", reply_to: id, body: "answer " + i }, 201);
+  } };
+  await answered(60);
+  while ((await request("cursor", p + "/posts")).has_more);
+  const age = days => call("exec", { id: "given", text: `UPDATE tasks SET news_at = ${Date.now() - days * day} WHERE status = 'answered'` });
+  const cost = [];
+  for (const days of [0, 2, 8]) { await age(days); await read(); cost.push(await read()); }
+  t.diagnostic(`an empty read with 60 answered tasks, new, two days old and eight days old: ${cost.join(", ")} rows`);
+  assert.deepEqual([cost[0], cost[2]], [5, 5]);
+  assert.ok(cost[1] <= 5 + 60, `${cost[1]} rows`);
+});
+
 test("a poll that answers with what the zone has kept reads one row for each project and asks no board", async t => {
   const { request, create, call, measure } = await harness(fn => t.after(fn));
   const ids = ["small", "large", "busy"];
@@ -273,7 +322,11 @@ test("a poll that answers with what the zone has kept reads one row for each pro
   assert.deepEqual(kept.data, asked.data);
   assert.deepEqual([kept.data.open_grab_offers.length, kept.data.targeted.length], [20, 1]);
   assert.deepEqual([kept.read, kept.written, Object.values(kept.boards).flat()], [3, 0, []]);
-  t.diagnostic(`three projects: ${asked.read} rows if every board is asked, ${kept.read} if none is`);
+  // After an update, each board reports once: it counts the change, and the zone keeps the report. After that, it's as before.
+  await call("outdate", {});
+  const updated = await measure(ids, () => call("poll", { ask: true })), later = await measure(ids, () => call("poll", { ask: true }));
+  assert.deepEqual([updated.written, later.read, later.written], [2 * ids.length, asked.read, 0]);
+  t.diagnostic(`three projects: ${asked.read} rows if every board is asked, ${kept.read} if none is, ${updated.read} once after an update`);
 });
 
 test("injected overlapping slots prefer the earliest start, then the earliest end, regardless of agent order", async t => {

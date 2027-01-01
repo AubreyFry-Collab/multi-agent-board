@@ -17,14 +17,14 @@ function remember<T>(map: Map<string, T>, key: string, value: T) {
   map.set(key, value);
 }
 
-// A fixed minute from the first request, local to this isolate. No subrequests
+// A fixed minute from the first request, or another time, local to this isolate. No subrequests
 // or storage reads on the public health or authenticated paths.
-function perMinute(limit: number) {
+function perMinute(limit: number, window = minute) {
   const counts = new Map<string, { count: number; until: number }>();
   return (key: string, now: number) => {
     let bucket = counts.get(key);
     if (!bucket || now >= bucket.until) {
-      bucket = { count: 0, until: now + minute };
+      bucket = { count: 0, until: now + window };
       remember(counts, key, bucket);
     }
     if (bucket.count >= limit) return bucket.until - now;
@@ -36,6 +36,8 @@ function perMinute(limit: number) {
 const deniedUntil = new Map<string, number>();
 export const limits = {
   seat: perMinute(1200),
+  // One bot in a loop must not use up what all zones of an account may write in a day.
+  bot: perMinute(200, 60 * minute),
   health: perMinute(120),
   viewer: perMinute(120),
   async failed(key: string, now: number, env: Env) {

@@ -338,8 +338,8 @@ test("MCP instructions explain paging with since_seq, the offers reserve and MCP
   assert.match(read.description, /one eighth.*2560 bytes.*2\.5 KiB/i);
   assert.match(read.description, /content\[0\]\.text.*structuredContent.*2\.1.*2\.9.*max_bytes/);
   // MCP agents in running projects get these rules from here and from the wake text, not from BOARD.md.
-  assert.match(init.result.instructions, /body_omitted, open it with post_id.*without since_seq fails, never repeat it/);
-  assert.match(read.description, /without since_seq fails.*never repeat it.*last_read_seq minus 100 \(at least 0\).*each page's last post ID, until has_more is false.*with since_seq fails, repeat that same read/);
+  assert.match(init.result.instructions, /body_omitted, open it with post_id.*without since_seq fails, look at board_read before you repeat it/);
+  assert.match(read.description, /refused with invalid_arguments, nothing counts as read.*without since_seq fails in any other way.*never repeat it.*last_read_seq minus 100 \(at least 0\).*each page's last post ID, until has_more is false.*with since_seq gets lost or is cut off, repeat that same read/);
   assert.match(read.description, /come short.*open one before you decide or act on it.*Don't combine it with since_seq or ack_through/);
 });
 
@@ -359,7 +359,7 @@ test("a preview read repeats the first page until since_seq advances", async t =
   assert.equal(next.has_more, false);
 });
 
-test("a pre-existing board without the rotation and wake columns migrates on upgrade and serves polls, reads and claims", async t => {
+test("a board from before keeps all messages, mail and unfinished tasks, also after an older Worker came back", async t => {
   const { mkdtemp, rm, readdir } = await import("node:fs/promises");
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
@@ -376,11 +376,14 @@ test("a pre-existing board without the rotation and wake columns migrates on upg
   await request("admin", projects, { project_id: "upgrade" }, 201);
   await reg(request, p, "codex");
   await reg(request, p, "claude1");
+  const finished = await request("codex", p + "/posts", { to: "any", body: "a finished grab" }, 201);
+  const { claim_epoch } = await request("claude1", p + `/posts/${finished.id}/claim`, {});
+  await request("claude1", p + `/posts/${finished.id}/complete`, { claim_epoch, result: "It's in docs/x.md." });
   const grab = await request("codex", p + "/posts", { to: "any", body: "grab" }, 201);
-  const directed = await request("codex", p + "/posts", { to: "claude1", body: "directed" }, 201);
+  const directed = await request("codex", p + "/posts", { to: "claude1", kind: "task", title: "Build it", body: "directed" }, 201);
   await stop();
 
-  // Rewrite storage to the schema used before rotation and wake existed.
+  // Rewrite storage to the schema used before rotation, wake and the table for tasks existed.
   const boardDir = join(dir, ".wrangler/state/v3/do/agent-board-zone-a-ProjectBoard");
   let rewritten = 0;
   for (const file of await readdir(boardDir)) {
@@ -388,12 +391,27 @@ test("a pre-existing board without the rotation and wake columns migrates on upg
     const db = new DatabaseSync(join(boardDir, file));
     const columns = db.prepare("PRAGMA table_info(posts)").all().map(c => c.name);
     if (columns.includes("rotation")) {
-      db.exec("ALTER TABLE posts DROP COLUMN rotation; DROP INDEX by_wake; ALTER TABLE posts DROP COLUMN wake");
+      db.exec(`UPDATE posts SET status = 'done', claimed_by = 'claude1', claim_epoch = 1, completed_by = 'claude1', result = 'It''s in docs/x.md.' WHERE id = ${finished.id};`
+        + "ALTER TABLE posts DROP COLUMN rotation; DROP INDEX by_wake; ALTER TABLE posts DROP COLUMN wake; ALTER TABLE posts DROP COLUMN closed_in; DROP TABLE steps; DROP TABLE tasks;"
+        + "DELETE FROM settings WHERE key = 'structure'; CREATE INDEX by_status ON posts (\"to\", status, lease_expires_at)");
       rewritten++;
     }
     db.close();
   }
   assert.equal(rewritten, 1);
+  // The registry asks a quiet board once a minute. So here, its last question was long ago.
+  const registryDir = join(dir, ".wrangler/state/v3/do/agent-board-zone-a-ProjectRegistry");
+  const later = async () => {
+    let asked = 0;
+    for (const file of await readdir(registryDir)) {
+      if (!file.endsWith(".sqlite") || file === "metadata.sqlite") continue;
+      const db = new DatabaseSync(join(registryDir, file));
+      asked += Number(db.prepare("UPDATE projects SET checked_at = 1 WHERE project_id = 'upgrade'").run().changes);
+      db.close();
+    }
+    assert.equal(asked, 1);
+  };
+  await later();
 
   request = await start();
   const polled = await request("poller", poll);
@@ -402,6 +420,12 @@ test("a pre-existing board without the rotation and wake columns migrates on upg
   const read = await request("claude1", p + "/posts?ack=false");
   assert.ok(read.posts.some(x => x.id === directed.id));
   assert.ok(Array.isArray(read.offers));
+  // What was finished before says so, with its result, and a completion whose answer got lost can still be repeated.
+  const { id, status, completed_by, result } = read.posts[0];
+  assert.deepEqual([id, status, completed_by, result], [finished.id, "done", "claude1", "It's in docs/x.md."]);
+  assert.equal((await request("claude1", p + `/posts/${finished.id}/complete`, { claim_epoch })).status, "done");
+  assert.deepEqual(await request("claude1", p + `/posts/${finished.id}/claim`, {}, 409), { error: "already_done" });
+  assert.deepEqual((await request("claude1", p + "/posts", { to: "codex", reply_to: directed.id, body: "It's built.", done: true, wake: false }, 201)).task, { id: directed.id, status: "done" });
   const claim = await request("claude1", p + `/posts/${grab.id}/claim`, { lease_seconds: 60 });
   assert.equal(claim.renewed, false);
   const renew = await request("claude1", p + `/posts/${grab.id}/claim`, { lease_seconds: 60 });
@@ -422,31 +446,30 @@ test("a pre-existing board without the rotation and wake columns migrates on upg
     if (db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'posts'").get()) {
       for (const to of ["claude1", "all"]) db.prepare(`INSERT INTO posts (author, "to", body, title, kind, reply_to, created_at, updated_at)
         VALUES ('codex', ?, 'from an older Worker', NULL, 'note', NULL, 1, 1)`).run(to);
+      // It keeps its tasks in posts, with this index.
+      db.exec(`INSERT INTO posts (author, "to", body, kind, task, created_at, updated_at) VALUES ('codex', 'claude1', 'a task from an older Worker', 'task', 0, 1, 1);
+        CREATE INDEX by_status ON posts ("to", status, lease_expires_at)`);
     }
     db.close();
   }
 
-  // That Worker reports nothing, so the registry finds out when it asks the board again. That's after a minute, so
-  // here, its last question was long ago.
-  const registryDir = join(dir, ".wrangler/state/v3/do/agent-board-zone-a-ProjectRegistry");
-  let asked = 0;
-  for (const file of await readdir(registryDir)) {
-    if (!file.endsWith(".sqlite") || file === "metadata.sqlite") continue;
-    const db = new DatabaseSync(join(registryDir, file));
-    asked += Number(db.prepare("UPDATE projects SET checked_at = 1 WHERE project_id = 'upgrade'").run().changes);
-    db.close();
-  }
-  assert.equal(asked, 1);
+  // That Worker reports nothing, so the registry finds out when it asks the board again.
+  await later();
 
   // The migration is idempotent across restarts.
   request = await start();
-  assert.deepEqual(await woken(), [["claude1", quiet.id + 1]]);
+  assert.deepEqual(await woken(), [["claude1", quiet.id + 3]]);
+  // The task that the older Worker gave in the meantime is there as well.
+  assert.deepEqual((await request("claude1", p + "/posts", { to: "codex", reply_to: quiet.id + 3, body: "Done.", done: true }, 201)).task, { id: quiet.id + 3, status: "done" });
+  assert.equal((await request("claude1", p + `/posts/${grab.id}/claim`, {})).renewed, true);
   await stop();
   for (const file of await readdir(boardDir)) {
     if (!file.endsWith(".sqlite") || file === "metadata.sqlite") continue;
     const db = new DatabaseSync(join(boardDir, file));
     const columns = db.prepare("PRAGMA table_info(posts)").all().map(c => c.name);
-    assert.equal(columns.filter(c => c === "rotation" || c === "wake").length, 2);
+    // closed_in, too: a version that keeps its tasks here can't answer a reply without it, and wouldn't add it by itself.
+    if (columns.length) assert.equal(columns.filter(c => c === "wake" || c === "closed_in").length, 2);
+    if (columns.length) assert.equal(db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'by_status'").get(), undefined);
     db.close();
   }
 });

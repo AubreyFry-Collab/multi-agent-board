@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I -B \"$CLAUDE_PROJECT_DIR/scripts/after-summary.py\"",
+            "command": "python3 -I -B \"$CLAUDE_PROJECT_DIR/.board/after-summary.py\" || exit 0",
             "timeout": 8
           }
         ]
@@ -17,7 +17,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I -B \"$CLAUDE_PROJECT_DIR/scripts/after-summary.py\"",
+            "command": "python3 -I -B \"$CLAUDE_PROJECT_DIR/.board/after-summary.py\" || exit 0",
             "timeout": 2
           }
         ]

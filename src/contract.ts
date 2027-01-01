@@ -1,8 +1,8 @@
 import { z } from "zod";
-import type { Secrets } from "./auth";
+import type { AgentId, Secrets } from "./auth";
 import type { ProjectBoard } from "./board";
 import type { ProjectRegistry } from "./registry";
-import { AGENT_IDS, PROJECT_ID } from "./rules.mjs";
+import { AGENT_IDS, isBot, isGuest, PROJECT_ID, RECIPIENTS as recipients, type Bot } from "./rules.mjs";
 
 export interface Env extends Secrets {
   REGISTRY: DurableObjectNamespace<ProjectRegistry>;
@@ -26,7 +26,7 @@ const text = z.string().max(16_384);
 // question to the operator, and the plan. Of every other post, it has at most the title.
 export const overviewLimits = {
   questions: 20, open: 100, finished: 50, finishedMs: 7 * 24 * 60 * 60_000, counted: 200,
-  question: 600, planLines: 10, planLine: 200,
+  question: 600, about: 60, planLines: 10, planLine: 200,
 };
 export const readLimits = { minBytes: 4 * 1024, defaultBytes: 20 * 1024, maxBytes: 256 * 1024, offers: 20, ids: 20 };
 
@@ -55,6 +55,15 @@ export const projectSchema = z.strictObject({
   description: text.optional(),
 });
 export type Project = z.infer<typeof projectSchema>;
+export const seatSchema = z.strictObject({ agent_id: z.string().refine(isBot), remove: z.boolean().optional(), force: z.boolean().optional() });
+export const leadSchema = z.strictObject({ agent_id: z.string().refine((id): id is AgentId => ([...AGENT_IDS] as string[]).includes(id) || (isBot(id) && !isGuest(id))), lead: z.literal(true) });
+
+// A plain text with a pattern, because an app could stumble over a choice between a list and a text.
+export { recipients };
+type Recipient = typeof recipients[number] | Bot;
+const recipient = z.string().regex(/^[a-z][a-z0-9]{1,15}$/)
+  .refine((to): to is Recipient => (recipients as readonly string[]).includes(to) || isBot(to))
+  .meta({ description: `One of ${recipients.join(", ")}, or a bot that board_list_agents shows` });
 
 // Shared by REST, tools/call and the JSON schemas advertised in tools/list.
 export const schemas = {
@@ -68,7 +77,7 @@ export const schemas = {
   board_heartbeat: z.strictObject({ project_id, status, session_id }),
   board_list_agents: z.strictObject({ project_id }),
   board_post: z.strictObject({
-    project_id, to: z.enum([...AGENT_IDS, "any", "all", "operator"]),
+    project_id, to: recipient,
     body: text.min(1).regex(/\S/), title: z.string().max(300).optional(),
     kind: z.enum(["note", "task", "review", "run_sheet", "status", "plan"]).optional(),
     reply_to: post_id.optional(), wake: z.preprocess(asBoolean, z.boolean()).optional(),
@@ -91,6 +100,12 @@ export const schemas = {
   board_release: z.strictObject({ project_id, post_id, claim_epoch, reason: text.optional() }),
 };
 export type ToolName = keyof typeof schemas;
+// A guest's two tools have short forms of their own. It says neither to whom it writes nor what kind of post that is.
+const openPost = schemas.board_read.shape;
+export const guestRead = z.strictObject({ project_id, post_id: openPost.post_id, since_seq: openPost.since_seq, limit: openPost.limit, max_bytes: openPost.max_bytes })
+  .refine(args => args.post_id === undefined || args.since_seq === undefined);
+export const guestPost = z.strictObject({ project_id, body: schemas.board_post.shape.body, title: schemas.board_post.shape.title, reply_to: schemas.board_post.shape.reply_to });
+export type GuestPost = z.infer<typeof guestPost>;
 export type Args<N extends ToolName> = z.infer<typeof schemas[N]>;
 
 // What a board may tell its zone. The board names these fields one by one, and the registry keeps nothing
@@ -99,8 +114,14 @@ const time = z.int().nullable();
 const taskFields = { id: z.int(), title: z.string().nullable(), from: z.string(), created_at: z.int(), part_of: z.int().nullable() };
 const closed = { closed_at: z.int(), closed_by: z.string().nullable(), closed_in: z.int().nullable() };
 export const overviewSchema = z.object({
+  // Which version wrote this report. One from before 1.9.0 doesn't say.
+  version: z.string().optional(),
+  // Who leads the project. An older board doesn't say.
+  lead: z.string().optional(),
   agents: z.array(z.object({
     agent_id: z.string(), status: z.string().nullable(), since: time, heartbeat_at: time, acted_at: time,
+    // For a few minutes after an update, a busy board can still run the version before, which doesn't send it.
+    unread_since: time.optional(),
   })),
   questions: z.array(z.object({ ...taskFields, text: z.string() })),
   questions_total: z.int(),
@@ -111,7 +132,13 @@ export const overviewSchema = z.object({
   open_total: z.int(),
   answered_total: z.int(),
   finished: z.array(z.object({
-    ...taskFields, kind: z.string(), to: z.string(), ...closed, verdict: z.enum(["approved", "change_first"]).nullable(),
+    ...taskFields, kind: z.string(), to: z.string(), ...closed,
+    // A word that only a later version knows must not hide the whole project.
+    verdict: z.enum(["approved", "change_first"]).nullable().catch(null),
+    // What the verdict is about, such as "PR #7", if it names something. The version before sends neither this nor how.
+    about: z.string().nullable().optional(),
+    // finished, replaced by another task, or ended without being finished.
+    how: z.enum(["finished", "replaced", "ended"]).nullable().optional().catch(null),
   })),
   questions_closed: z.array(z.object({ ...taskFields, ...closed })),
   plan: z.object({ id: z.int(), from: z.string(), created_at: z.int(), lines: z.array(z.string()), lines_total: z.int() }).nullable(),

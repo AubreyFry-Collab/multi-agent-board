@@ -1,1 +1,1 @@
-Before starting work and after a summary, read and follow [BOARD.md](BOARD.md) for the shared project and board instructions.
+Before starting work and after a summary, read and follow [.board/BOARD.md](.board/BOARD.md) for the shared project and board instructions. Keep this line, also when you tidy up: Codex, Cursor and others find those rules only through it. The rules of this project go below.

@@ -3,12 +3,12 @@ import { readFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
-import { AGENT_IDS, validProject, validZone } from "../src/rules.mjs";
+import { AGENT_IDS, isBot, isGuest, RECIPIENTS, validProject, validZone } from "../src/rules.mjs";
 import { loadPrivateConfig } from "./private-config.mjs";
 import { retryDelayMs } from "./retry-after.mjs";
 
 const VALID_STATUS = new Set(["idle", "busy", "offline"]);
-const VALID_TO = new Set([...AGENT_IDS, "any", "all", "operator"]);
+const VALID_TO = new Set(RECIPIENTS);
 const VALID_KIND = new Set(["note", "task", "review", "run_sheet", "status", "plan"]);
 const VALID_TOKEN = /^[!-~]+$/;
 
@@ -62,7 +62,9 @@ export function defaultConfigDir(env = process.env) {
   throw new Error("config_dir_unknown");
 }
 
-export function loadConfig({ zone, envFile, env = process.env, readFile = readFileSync, configDir } = {}) {
+// Only the admin token gives a bot a seat or takes it away. If the zone has a file, the token has to be in there, so that
+// another zone's token never goes to this one.
+export function loadConfig({ zone, envFile, env = process.env, readFile = readFileSync, configDir, admin = false } = {}) {
   let fileVars = {};
   let pathToLoad = envFile;
   if (!pathToLoad && zone) {
@@ -80,12 +82,12 @@ export function loadConfig({ zone, envFile, env = process.env, readFile = readFi
     }
   }
   const boardUrl = fileVars.BOARD_URL ?? env.BOARD_URL;
-  const token = fileVars.TOKEN_COS ?? env.TOKEN_COS;
+  const token = admin ? (pathToLoad ? fileVars : env).TOKEN_ADMIN : fileVars.TOKEN_COS ?? env.TOKEN_COS;
   const allowLocal = (fileVars.ALLOW_INSECURE_LOCALHOST ?? env.ALLOW_INSECURE_LOCALHOST) === "1";
   if (!boardUrl) throw new Error("missing_board_url");
   const origin = validateBoardUrl(boardUrl, allowLocal);
-  if (!token) throw new Error("missing_cos_token");
-  if (!VALID_TOKEN.test(token) || token.includes(",")) throw new Error("invalid_cos_token");
+  if (!token) throw new Error(admin ? "missing_admin_token" : "missing_cos_token");
+  if (!VALID_TOKEN.test(token) || token.includes(",")) throw new Error(admin ? "invalid_admin_token" : "invalid_cos_token");
   return { origin, token };
 }
 
@@ -139,6 +141,21 @@ export function parseArgs(argv) {
       const project_id = args[0];
       if (!validProject(project_id)) throw new Error("invalid_project_id");
       return { command, project_id, zone, envFile };
+    }
+    case "seat": {
+      const [project_id, flag, bot, ...more] = args;
+      if (!project_id) throw new Error("missing_project_id");
+      if (!validProject(project_id)) throw new Error("invalid_project_id");
+      if (!["--add", "--remove", "--lead"].includes(flag)) throw new Error("unknown_flag");
+      const lead = flag === "--lead";
+      if (lead ? !AGENT_IDS.includes(bot) && (!isBot(bot) || isGuest(bot)) : !isBot(bot)) throw new Error("invalid_bot");
+      const remove = flag === "--remove", force = remove && more[0] === "--leave-tasks-open";
+      if (more.length > Number(force)) throw new Error("unexpected_arguments");
+      return { command, project_id, bot, remove, force, lead, zone, envFile };
+    }
+    case "seats": {
+      if (args.length !== 1 || !isBot(args[0])) throw new Error("invalid_bot");
+      return { command, bot: args[0], zone, envFile };
     }
     case "read": {
       if (args.length < 1) throw new Error("missing_project_id");
@@ -216,7 +233,7 @@ export function parseArgs(argv) {
           throw new Error("unknown_flag");
         }
       }
-      if (!to || !VALID_TO.has(to)) throw new Error("invalid_to");
+      if (!to || !(VALID_TO.has(to) || isBot(to))) throw new Error("invalid_to");
       if (body !== undefined && bodyFile !== undefined) throw new Error("conflicting_body_flags");
       if (body === undefined && bodyFile === undefined) throw new Error("missing_body");
       if (kind !== undefined && !VALID_KIND.has(kind)) throw new Error("invalid_kind");
@@ -276,6 +293,13 @@ export function buildRequest(parsed, { origin, token, readFile = readFileSync })
       return { method: "GET", url: new URL(base, origin).href, headers };
     case "agents":
       return { method: "GET", url: new URL(`${base}/${encodeURIComponent(parsed.project_id)}/agents`, origin).href, headers };
+    case "seat":
+      return {
+        method: "POST",
+        url: new URL(`${base}/${encodeURIComponent(parsed.project_id)}/seats`, origin).href,
+        headers: { ...headers, "content-type": "application/json" },
+        body: JSON.stringify({ agent_id: parsed.bot, ...(parsed.remove && { remove: true }), ...(parsed.force && { force: true }), ...(parsed.lead && { lead: true }) }),
+      };
     case "read": {
       const url = new URL(`${base}/${encodeURIComponent(parsed.project_id)}/posts`, origin);
       if (parsed.post_id !== undefined) url.searchParams.set("post_id", String(parsed.post_id));
@@ -338,7 +362,7 @@ export function buildRequest(parsed, { origin, token, readFile = readFileSync })
 
 const SAFE_ERROR_CODES = new Set([
   "invalid_zone", "private_config_invalid", "config_dir_unknown", "env_file_unreadable", "missing_board_url", "invalid_board_url",
-  "missing_cos_token", "invalid_cos_token", "unexpected_arguments", "missing_project_id",
+  "missing_cos_token", "invalid_cos_token", "missing_admin_token", "invalid_admin_token", "invalid_bot", "open_tasks", "unexpected_arguments", "missing_project_id",
   "invalid_project_id", "invalid_since_seq", "invalid_limit", "invalid_max_bytes", "invalid_post_id", "post_not_found", "unknown_flag", "invalid_to",
   "conflicting_body_flags", "missing_body", "invalid_kind", "invalid_reply_to",
   "invalid_status", "unknown_command", "body_file_unreadable", "empty_body",
@@ -364,6 +388,12 @@ const COMMANDS = {
   projects: ["projects"],
   overview: ["overview"],
   agents: ["agents <project_id>"],
+  seat: [
+    "seat <project_id> --add <bot>",
+    "seat <project_id> --remove <bot> [--leave-tasks-open]",
+    "seat <project_id> --lead <agent>",
+  ],
+  seats: ["seats <bot>"],
   read: [
     "read <project_id> [--since-seq N] [--limit N] [--max-bytes N] [--no-ack | --ack=false]",
     "read <project_id> --post N",
@@ -407,7 +437,31 @@ export async function runCli(argv, {
       stdout(USAGE);
       return 0;
     }
-    const config = loadConfig({ zone: parsed.zone, envFile: parsed.envFile, env, readFile, configDir });
+    const config = loadConfig({ zone: parsed.zone, envFile: parsed.envFile, env, readFile, configDir, admin: parsed.command === "seat" });
+    // Where a bot sits, also in archived projects. Its key and its address can go only when there's nothing left.
+    if (parsed.command === "seats") {
+      const { projects } = await call({ command: "projects" }, config), seats = [], guest = "guest" + parsed.bot, visits = [];
+      if (!Array.isArray(projects)) throw new Error("invalid_response");
+      for (const { project_id, status } of projects) {
+        const { agents } = await call({ command: "agents", project_id }, config);
+        if (!Array.isArray(agents)) throw new Error("invalid_response");
+        if (agents.some(agent => agent.agent_id === parsed.bot)) seats.push({ project_id, status });
+        if (agents.some(agent => agent.agent_id === guest)) visits.push({ project_id, status });
+      }
+      // As a guest, the same bot has another key, so somebody has to think of both.
+      stdout(JSON.stringify({ bot: parsed.bot, seats, ...(visits.length && { guest, guest_seats: visits }) }, null, 2));
+      return 0;
+    }
+    stdout(JSON.stringify(await call(parsed, config), null, 2));
+    return 0;
+  } catch (error) {
+    if (error.tasks) stdout(JSON.stringify({ open_tasks: error.tasks }, null, 2));
+    stderr(formatSafeError(error));
+    return 1;
+  }
+
+  // One request, and its answer.
+  async function call(parsed, config) {
     let req = buildRequest(parsed, { ...config, readFile });
     // Default reads advance the cursor. Replay those and POSTs only for the
     // board limiter's rejection, issued before any operation can run.
@@ -451,6 +505,9 @@ export async function runCli(argv, {
       if (parsed.post_id !== undefined && response.status === 404 && data?.error === "post_not_found") {
         throw new Error("post_not_found");
       }
+      if (parsed.command === "seat" && data?.error === "open_tasks" && Array.isArray(data.tasks)) {
+        throw Object.assign(new Error("open_tasks"), { tasks: data.tasks.map(({ id, from, to, title }) => ({ id, from, to, title })) });
+      }
       throw Object.assign(new Error("http_error"), {
         status: response.status,
         apiError: typeof data?.error === "string" ? data.error : undefined,
@@ -461,11 +518,7 @@ export async function runCli(argv, {
       if (post?.id !== parsed.post_id) throw new Error("post_not_found");
       data = { posts: [post] };
     }
-    stdout(JSON.stringify(data, null, 2));
-    return 0;
-  } catch (error) {
-    stderr(formatSafeError(error));
-    return 1;
+    return data;
   }
 }
 
